@@ -3,9 +3,16 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"viewer/internal/kernel"
+	"viewer/internal/plugins/pluginrpc"
+	"viewer/sdk/go/busclient"
 )
 
 func TestFetchKimiUsagePrefersCountersAndHandlesMissingRemaining(t *testing.T) {
@@ -74,5 +81,71 @@ func TestKimiUsageAccountsFiltersProvidersAndSupportsActiveOnly(t *testing.T) {
 	activeID, accounts, targets = kimiUsageAccounts(active, nil)
 	if activeID != "active" || len(accounts) != 1 || len(targets) != 1 || targets[0].APIKey != "a" {
 		t.Fatalf("active-only activeID=%q accounts=%#v targets=%#v", activeID, accounts, targets)
+	}
+}
+
+func TestUsageRPCCachesEveryRequestForOneMinute(t *testing.T) {
+	var upstreamCalls int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&upstreamCalls, 1)
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"usages":{"limit_7d":{"used_ratio":0.25}}}`))
+	}))
+	defer upstream.Close()
+
+	kernelConfig := kernel.DefaultConfig()
+	kernelConfig.Host, kernelConfig.Port = "127.0.0.1", 0
+	kernelServer := kernel.New(kernelConfig)
+	if err := kernelServer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer kernelServer.Shutdown(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	kernelWS := fmt.Sprintf("ws://127.0.0.1:%d/ws", kernelServer.Port())
+
+	configClient := busclient.New(kernelWS, busclient.Manifest{ID: "llm-usage-test-config", Version: "0.1.0", Slots: map[string]any{"config:_:get": map[string]any{}}, Emits: map[string]any{}})
+	_, _ = configClient.Subscribe("config:_:get", func(frame busclient.Frame) {
+		request, _ := pluginrpc.Object(frame)
+		switch request["key"] {
+		case "active":
+			_ = pluginrpc.Respond(configClient, frame, Config{Endpoint: upstream.URL + "/coding/v1", Model: "k2.8"})
+		case "profiles":
+			_ = pluginrpc.Respond(configClient, frame, []storedProfile{})
+		default:
+			_ = pluginrpc.Respond(configClient, frame, nil)
+		}
+	})
+	if err := configClient.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer configClient.Close()
+
+	plugin := New()
+	if err := plugin.Start(ctx, kernelWS, false); err != nil {
+		t.Fatal(err)
+	}
+	defer plugin.Close(context.Background())
+	caller := busclient.New(kernelWS, busclient.Manifest{ID: "llm-usage-test-caller", Version: "0.1.0", Slots: map[string]any{}, Emits: map[string]any{}})
+	if err := caller.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer caller.Close()
+
+	first, err := caller.Request(ctx, "llm:_:usage", map[string]any{}, rpcBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := caller.Request(ctx, "llm:_:usage", map[string]any{"force": true}, rpcBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(&upstreamCalls) != 1 {
+		t.Fatalf("upstream calls = %d, want 1", upstreamCalls)
+	}
+	firstJSON, _ := json.Marshal(first)
+	secondJSON, _ := json.Marshal(second)
+	if string(firstJSON) != string(secondJSON) {
+		t.Fatalf("cached reply differs:\nfirst=%s\nsecond=%s", firstJSON, secondJSON)
 	}
 }

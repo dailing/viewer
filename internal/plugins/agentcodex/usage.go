@@ -22,44 +22,42 @@ type codexUsageCache struct {
 }
 
 func (p *Plugin) handleUsage(frame busclient.Frame) {
-	var request struct {
-		Force bool `json:"force"`
-	}
-	_ = decodeFrame(frame, &request)
 	if !envBool("VIEWER_CODEX_APP_SERVER_ENABLED", true) {
 		p.respond(frame, nil, errors.New("codex app-server is disabled"))
 		return
 	}
 	p.usageCache.mu.Lock()
 	defer p.usageCache.mu.Unlock()
-	if !request.Force && p.usageCache.account != nil && time.Now().Before(p.usageCache.at.Add(usageCacheTTL)) {
+	if p.usageCache.account != nil && time.Now().Before(p.usageCache.at.Add(usageCacheTTL)) {
 		p.respond(frame, *p.usageCache.account, nil)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	account := newCodexUsageAccount()
 	client, err := newClient(ctx)
-	if err != nil {
-		p.respond(frame, nil, err)
-		return
-	}
-	defer client.Close()
-	value, err := client.AccountRateLimits(ctx)
-	if err != nil {
-		p.respond(frame, nil, err)
-		return
-	}
-	account, err := codexUsageAccount(value)
 	if err == nil {
-		cached := account
-		p.usageCache.account = &cached
-		p.usageCache.at = time.Now()
+		defer client.Close()
+		var value map[string]any
+		value, err = client.AccountRateLimits(ctx)
+		if err == nil {
+			account, err = codexUsageAccount(value)
+		}
 	}
-	p.respond(frame, account, err)
+	if err != nil {
+		account.Error = err.Error()
+	}
+	p.usageCache.account = &account
+	p.usageCache.at = time.Now()
+	p.respond(frame, account, nil)
+}
+
+func newCodexUsageAccount() usage.Account {
+	return usage.Account{ID: "codex", Name: "Codex GPT", Provider: "codex", FetchedAt: time.Now().UTC().Format(time.RFC3339), Windows: []usage.Window{}}
 }
 
 func codexUsageAccount(value map[string]any) (usage.Account, error) {
-	account := usage.Account{ID: "codex", Name: "Codex GPT", Provider: "codex", FetchedAt: time.Now().UTC().Format(time.RFC3339), Windows: []usage.Window{}}
+	account := newCodexUsageAccount()
 	snapshot := objectValue(value["rateLimits"])
 	if buckets := objectValue(value["rateLimitsByLimitId"]); buckets != nil {
 		if codex := objectValue(buckets["codex"]); codex != nil {

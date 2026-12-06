@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-func TestDecisionPostPromptAppendedAfterEveryNonRawPrompt(t *testing.T) {
+func TestViewerPostPromptAppendedAfterEveryNonRawPrompt(t *testing.T) {
 	role := SuperRole{ID: "role-a", Name: "utility", Prompt: "Handle miscellaneous work."}
-	if strings.Contains(initialRolePrompt(role), "<viewer-decision>") {
-		t.Fatal("stable role prompt must not own the per-turn Decision protocol")
+	if strings.Contains(initialRolePrompt(role), "<viewer-decision>") || strings.Contains(initialRolePrompt(role), "viewer-file://") {
+		t.Fatal("stable role prompt must not own per-turn Viewer protocols")
 	}
 	fresh := initialPrompt(Workspace{CommonPrompt: "Workspace rules"}, Chat{CommonPrompt: "Chat rules"}, role, "Earlier context", "fresh user request")
 	bridge := "While you were away, missed work follows.\n\nCurrent routed message follows:\nbridged user request"
@@ -21,12 +21,15 @@ func TestDecisionPostPromptAppendedAfterEveryNonRawPrompt(t *testing.T) {
 		{name: "bridge", prompt: bridge},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got := withDecisionPostPrompt(test.prompt, false)
+			got := withViewerPostPrompt(test.prompt, false)
+			if strings.Count(got, "Viewer local-file links:") != 1 || !strings.Contains(got, "[label](viewer-file:///absolute/path)") {
+				t.Fatalf("file-link protocol must occur exactly once before the Decision protocol:\n%s", got)
+			}
+			if !strings.HasPrefix(got, test.prompt+"\n\n"+viewerFileLinkPostPrompt+"\n\n") {
+				t.Fatalf("Viewer protocols must follow the complete routed prompt:\n%s", got)
+			}
 			if strings.Count(got, "<viewer-decision>") != 1 || !strings.HasSuffix(got, decisionPostPrompt) {
 				t.Fatalf("Decision protocol must occur exactly once at the end:\n%s", got)
-			}
-			if !strings.HasPrefix(got, test.prompt+"\n\n") {
-				t.Fatalf("Decision protocol must follow the complete routed prompt:\n%s", got)
 			}
 			if !strings.Contains(decisionPostPrompt, "option_action: end_current_task") {
 				t.Fatal("Decision protocol does not describe the Task-ending option")
@@ -38,9 +41,9 @@ func TestDecisionPostPromptAppendedAfterEveryNonRawPrompt(t *testing.T) {
 	}
 }
 
-func TestDecisionPostPromptLeavesRawUntouched(t *testing.T) {
+func TestViewerPostPromptLeavesRawUntouched(t *testing.T) {
 	const prompt = "raw user request\n"
-	if got := withDecisionPostPrompt(prompt, true); got != prompt {
+	if got := withViewerPostPrompt(prompt, true); got != prompt {
 		t.Fatalf("raw prompt changed:\n%q", got)
 	}
 }

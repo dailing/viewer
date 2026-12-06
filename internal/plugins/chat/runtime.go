@@ -43,16 +43,17 @@ const maxQueuedPerLine = 32
 func lineKey(chatID, taskID string) string { return chatID + "\x00task\x00" + taskID }
 
 type queuedMessage struct {
-	chatID     string
-	targets    []relayTarget
-	message    string
-	before     int64
-	forceNew   bool
-	raw        bool
-	enqueued   int64
-	dispatchID string
-	messageID  string
-	taskID     string
+	chatID          string
+	targets         []relayTarget
+	message         string
+	before          int64
+	forceNew        bool
+	raw             bool
+	enqueued        int64
+	dispatchID      string
+	messageID       string
+	taskID          string
+	decisionHandled bool
 }
 
 type relayTarget struct {
@@ -355,7 +356,8 @@ func (p *Plugin) startRoutedDispatch(chat *Chat, workspace Workspace, task *Task
 	if p.busy[key] {
 		p.queues[key] = append(p.queues[key], queuedMessage{chatID: chat.ID, targets: targets,
 			message: request.Message, before: user.CreatedAt, forceNew: request.ForceNewSession,
-			raw: request.Raw, enqueued: nowMillis(), dispatchID: request.DispatchID, messageID: user.ID, taskID: task.ID})
+			raw: request.Raw, enqueued: nowMillis(), dispatchID: request.DispatchID, messageID: user.ID, taskID: task.ID,
+			decisionHandled: request.DecisionID != ""})
 		p.mu.Unlock()
 		if publishUser {
 			p.publishMessage(user, task.ID)
@@ -624,6 +626,22 @@ func (p *Plugin) startQueued(key string) {
 	p.busy[key] = true
 	p.mu.Unlock()
 	p.publishQueue(entry.chatID)
+	// The message may have been admitted before the previous Turn created its
+	// Decision. Associate again at actual execution, not only at admission, so
+	// that a queued ordinary reply resolves a Decision created while it waited.
+	// A dedicated/already-associated reply must not consume a newer Decision.
+	if !entry.decisionHandled {
+		request := dispatchRequest{Message: entry.message}
+		claimedDecision, decisionErr := p.associateDecision(entry.taskID, &request)
+		if decisionErr == nil {
+			decisionErr = p.finishOrdinaryDecision(request.DecisionID, entry.dispatchID, claimedDecision, nil)
+		}
+		if decisionErr != nil {
+			slog.Warn("chat queued Decision resolution failed", "chat_id", entry.chatID, "task_id", entry.taskID, "dispatch_id", entry.dispatchID, "error", decisionErr)
+			p.releaseBusy([]string{key})
+			return
+		}
+	}
 	chat, err := p.store.chat(entry.chatID)
 	if err == nil && chat == nil {
 		err = errors.New("chat not found")
@@ -939,11 +957,11 @@ func (p *Plugin) runRelay(chat Chat, workspace Workspace, targets []relayTarget,
 						prompt = bridge + "\n\nCurrent routed message follows:\n" + routedMessage
 					}
 				}
-				prompt = withDecisionPostPrompt(prompt, raw)
+				prompt = withViewerPostPrompt(prompt, raw)
 				slog.Info("agent prompt prepared",
 					"chat_id", chat.ID, "turn_id", turnID, "role_id", role.ID,
 					"agent", candidate.target.Agent, "provider", candidate.target.Provider, "model", candidate.target.Model,
-					"mode", promptMode, "prompt_bytes", len(prompt), "context_bytes", contextBytes, "decision_post_prompt", !raw,
+					"mode", promptMode, "prompt_bytes", len(prompt), "context_bytes", contextBytes, "viewer_post_prompt", !raw,
 					"message_bytes", len(message), "common_prompt_bytes", len(commonPrompt(workspace, chat)), "role_prompt_bytes", len(initialRolePrompt(role)),
 				)
 				var end turnEnd
@@ -1158,6 +1176,9 @@ Role prompt:
 Operate as this role only. Prefer work that matches the fixed rules, files, topic, and responsibilities above. If a later user message appears unrelated to this role, say so briefly and ask for clarification instead of silently switching tasks.`, role.Name, fallback(role.Prompt, "(No role-specific prompt was provided.)"))
 }
 
+const viewerFileLinkPostPrompt = `Viewer local-file links:
+When presenting a local file that the user may inspect, use a Markdown link in the form [label](viewer-file:///absolute/path). The link target must be an absolute local path, not file:// or a relative path. If the path contains spaces, wrap the link destination in <...>, for example [label](<viewer-file:///absolute/path with spaces>). Ordinary web links remain unchanged.`
+
 const decisionPostPrompt = `Decision follow-up protocol for this Turn. Evaluate it independently on every Turn, even when earlier Turns already contained a Decision.
 After every substantive response, end the visible reply with exactly one flat marker when there is a meaningful next action, a blocking choice, or a completed Task that can be ended. Prefer one to three concrete next-step options so the user can continue without composing another prompt; put the recommended action first and make every option a complete instruction that can be sent as a user message. Omit the marker only for a purely mechanical acknowledgment with no meaningful next action and a Task that should remain open. Do not use the marker for rhetorical questions or ordinary status updates. When the marker is omitted, Viewer creates a fallback Decision with the Task title and a Task-ending option.
 The question value is a compact task-specific abstract of this Turn, written in the Task's language: name the concrete work or result and, when useful, the remaining choice. It is an informative display title, not a generic question. Prefer at most 80 characters. Never use filler titles such as "What should happen next?", "该怎么做？", or "需要你的决定".
@@ -1175,11 +1196,12 @@ When the current Task is actually complete, add one final option such as "End cu
 option_action: end_current_task
 This action line applies to the immediately preceding option. Use at most one end_current_task option in a marker and only when no further work is needed. It ends the current Task directly without sending the option text to the Agent.`
 
-func withDecisionPostPrompt(prompt string, raw bool) string {
+func withViewerPostPrompt(prompt string, raw bool) string {
 	if raw {
 		return prompt
 	}
-	return strings.TrimRight(prompt, "\n") + "\n\n" + decisionPostPrompt
+	viewerPostPrompt := viewerFileLinkPostPrompt + "\n\n" + decisionPostPrompt
+	return strings.TrimRight(prompt, "\n") + "\n\n" + viewerPostPrompt
 }
 func nonEmpty(values ...string) []string {
 	result := []string{}

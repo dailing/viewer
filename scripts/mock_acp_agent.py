@@ -63,6 +63,9 @@ def tool_update(session_id: str) -> None:
     )
 
 
+usage_totals: dict[str, int] = {}
+
+
 def run_prompt(request_id: Any, params: dict[str, Any]) -> None:
     session_id = str(params.get("sessionId", ""))
     blocks = params.get("prompt") or []
@@ -72,6 +75,8 @@ def run_prompt(request_id: Any, params: dict[str, Any]) -> None:
             with open(prompt_log, "a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"session_id": session_id, "text": text}) + "\n")
     tool_update(session_id)
+    if "MOCK_DELAY" in text:
+        time.sleep(0.5)
     if "MOCK_END_TASK_DECISION" in text:
         update(session_id, "工作已完成。\n<viewer-decision>\nversion: 1\nkind: choice\nquestion: What should happen next?\noption: Continue checking\noption: End current task\noption_action: end_current_task\ndisplay: buttons\ntone: neutral\n</viewer-decision>")
     elif "MOCK_NO_DECISION" in text:
@@ -85,11 +90,15 @@ def run_prompt(request_id: Any, params: dict[str, Any]) -> None:
         deadline = time.monotonic() + 20
         while session_id not in cancelled and time.monotonic() < deadline:
             time.sleep(0.02)
+    result = {"stopReason": "end_turn"}
+    if os.environ.get("MOCK_ACP_USAGE"):
+        count = usage_totals.get(session_id, 0) + 1
+        usage_totals[session_id] = count
+        result["usage"] = {"inputTokens": count * 100, "outputTokens": count * 20, "totalTokens": count * 120, "cachedReadTokens": count * 40, "thoughtTokens": count * 5}
     if session_id in cancelled:
         cancelled.discard(session_id)
-        response(request_id, {"stopReason": "cancelled"})
-    else:
-        response(request_id, {"stopReason": "end_turn"})
+        result["stopReason"] = "cancelled"
+    response(request_id, result)
 
 
 MOCK_MODELS = {

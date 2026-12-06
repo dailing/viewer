@@ -37,12 +37,15 @@ var Manifest = busclient.Manifest{
 }
 
 type session struct {
-	client    *acp.Client
-	home      string // Hermes home of the session's profile (processes.json location)
-	seq       int
-	turnID    string
-	active    bool
-	cancelled bool
+	client      *acp.Client
+	home        string // Hermes home of the session's profile (processes.json location)
+	seq         int
+	turnID      string
+	active      bool
+	cancelled   bool
+	usageTotals *agentdriver.TokenUsage
+	sawUsage    bool
+	usageGap    bool
 }
 
 type Plugin struct {
@@ -173,6 +176,7 @@ func (p *Plugin) handlePrompt(frame busclient.Frame) {
 	}
 	if err == nil {
 		current.active, current.cancelled, current.seq, current.turnID = true, false, 0, request.TurnID
+		current.sawUsage = false
 	}
 	p.mu.Unlock()
 	if err != nil {
@@ -184,7 +188,8 @@ func (p *Plugin) handlePrompt(frame busclient.Frame) {
 	go func() {
 		defer p.wg.Done()
 		<-gate
-		reason, promptErr := current.client.Prompt(context.Background(), request.SessionID, request.Text)
+		reason, totals, promptErr := current.client.PromptWithUsage(context.Background(), request.SessionID, request.Text)
+		p.publishPromptUsage(request.SessionID, current, totals)
 		p.mu.Lock()
 		cancelled := current.cancelled
 		current.active, current.cancelled, current.turnID = false, false, ""
@@ -241,7 +246,13 @@ func (p *Plugin) handleUpdate(sessionID string, current *session, update acp.Upd
 	turnID := current.turnID
 	current.seq++
 	p.mu.Unlock()
-	frame := agentdriver.EventFrame{SessionID: sessionID, TurnID: turnID, Seq: seq, Kind: kind, RawJSON: string(update.Raw), Block: acp.ParseBlock(kind, update.Value), Usage: acp.ParseTokenUsage(kind, update.Value)}
+	usage := acp.ParseTokenUsage(kind, update.Value)
+	if usage != nil {
+		p.mu.Lock()
+		current.sawUsage = true
+		p.mu.Unlock()
+	}
+	frame := agentdriver.EventFrame{SessionID: sessionID, TurnID: turnID, Seq: seq, Kind: kind, RawJSON: string(update.Raw), Block: acp.ParseBlock(kind, update.Value), Usage: usage}
 	_ = p.client.Publish(context.Background(), PluginID+":_:event", frame)
 }
 

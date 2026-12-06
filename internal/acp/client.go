@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"viewer/internal/agentdriver"
 )
 
 const maxLineBytes = 16 * 1024 * 1024
@@ -243,20 +245,28 @@ func (c *Client) SetConfigOption(ctx context.Context, sessionID, configID, value
 
 // Prompt sends one text-only turn and returns its stop reason.
 func (c *Client) Prompt(ctx context.Context, sessionID, text string) (string, error) {
+	reason, _, err := c.PromptWithUsage(ctx, sessionID, text)
+	return reason, err
+}
+
+// PromptWithUsage retains the optional session/prompt usage result. Its scope
+// is agent-specific (Hermes reports cumulative usage for this agent process).
+func (c *Client) PromptWithUsage(ctx context.Context, sessionID, text string) (string, *agentdriver.TokenUsage, error) {
 	var result struct {
-		StopReason string `json:"stopReason"`
+		StopReason string         `json:"stopReason"`
+		Usage      map[string]any `json:"usage"`
 	}
 	err := c.request(ctx, "session/prompt", map[string]any{
 		"sessionId": sessionID,
 		"prompt":    []map[string]any{{"type": "text", "text": text}},
 	}, &result)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if result.StopReason == "" {
 		result.StopReason = "end_turn"
 	}
-	return result.StopReason, nil
+	return result.StopReason, ParseTokenUsage("usage_update", result.Usage), nil
 }
 
 // Cancel sends the ACP best-effort cancellation notification.

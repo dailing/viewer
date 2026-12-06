@@ -41,14 +41,26 @@ export function readingAnchor(value: unknown, taskId: string): ReadingAnchor | u
     : undefined;
 }
 
-export function withReadingAnchor(value: unknown, taskId: string, anchor: ReadingAnchor): Record<string, ReadingAnchor> {
-  const existing = value !== null && typeof value === "object" ? value as Record<string, ReadingAnchor> : {};
-  return { ...existing, [taskId]: anchor };
+function sourceAnchorKey(viewKey: string): string {
+  return `viewer:chat:${viewKey}:sourceAnchor`;
 }
 
-export function storeTaskReadingAnchor(viewKey: string, taskId: string, anchor: ReadingAnchor): void {
-  const key = `viewer:chat:${viewKey}:readingAnchors`;
-  let current: unknown = {};
-  try { current = JSON.parse(localStorage.getItem(key) ?? "{}") as unknown; } catch { current = {}; }
-  localStorage.setItem(key, JSON.stringify(withReadingAnchor(current, taskId, anchor)));
+/** Explicit Decision-source navigation is a one-shot handoff. Ordinary Task
+ * opens never persist or restore the reader's scroll position. */
+export function storeTaskSourceAnchor(viewKey: string, taskId: string, anchor: ReadingAnchor): void {
+  localStorage.setItem(sourceAnchorKey(viewKey), JSON.stringify({ taskId, anchor }));
+}
+
+export function takeTaskSourceAnchor(viewKey: string, taskId: string): ReadingAnchor | undefined {
+  const key = sourceAnchorKey(viewKey);
+  const raw = localStorage.getItem(key);
+  if (raw === null) return undefined;
+  localStorage.removeItem(key);
+  try {
+    const value = JSON.parse(raw) as { taskId?: unknown; anchor?: unknown };
+    if (value.taskId !== taskId) return undefined;
+    return readingAnchor({ [taskId]: value.anchor }, taskId);
+  } catch {
+    return undefined;
+  }
 }

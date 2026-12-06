@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { renderMarkdown, renderMermaidIn } from "../../utils/markdownRender";
+import { openShellInstance } from "../../shell/instances";
 import ToolActivity from "./ToolActivity.vue";
+import { parseViewerFilePath } from "./fileLinks";
 import { activityGroupSummary, groupActivityItems } from "./toolPresentation";
 import { formatChatTime as formatTime } from "./chatTime";
 import { visibleMessageText, visibleTurnItems, type ChatTimelineItem } from "./turnContent";
@@ -16,6 +18,15 @@ const props = withDefaults(defineProps<{
 const root = ref<HTMLElement | null>(null);
 const displayItems = computed(() => groupActivityItems(visibleTurnItems(props.items, props.showActivities)));
 function markdown(text: string): string { return renderMarkdown(text); }
+function openFileLink(event: MouseEvent): void {
+  if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return;
+  const anchor = event.target.closest<HTMLAnchorElement>('a[href^="viewer-file:"]');
+  if (anchor === null || root.value?.contains(anchor) !== true) return;
+  event.preventDefault();
+  const path = parseViewerFilePath(anchor.getAttribute("href") ?? "");
+  if (path === null) return;
+  void openShellInstance({ paneType: "file-viewer", params: { path } });
+}
 async function renderDiagrams(): Promise<void> {
   await nextTick();
   if (root.value) await renderMermaidIn(root.value);
@@ -25,7 +36,7 @@ watch(() => props.items, renderDiagrams);
 </script>
 
 <template>
-  <div ref="root" class="turn-content">
+  <div ref="root" class="turn-content" @click="openFileLink">
     <template v-for="item in displayItems" :key="item.id">
       <div v-if="item.kind === 'message' && item.message" class="turn-message">
         <div v-if="showMessageLabels" class="turn-message-label">{{ item.message.role === 'user' ? 'User' : item.message.sender.role_name || 'Agent' }}</div>

@@ -59,11 +59,9 @@ type kimiUsagePayload struct {
 // deliberately bypass the completion fallback chain and its circuit breaker:
 // each named profile represents a distinct credential whose own quota matters.
 func (p *Plugin) handleUsage(frame busclient.Frame) {
-	raw, _ := pluginrpc.Object(frame)
-	force, _ := raw["force"].(bool)
 	p.usageCache.mu.Lock()
 	defer p.usageCache.mu.Unlock()
-	if !force && p.usageCache.reply != nil && time.Now().Before(p.usageCache.at.Add(usageCacheTTL)) {
+	if p.usageCache.reply != nil && time.Now().Before(p.usageCache.at.Add(usageCacheTTL)) {
 		_ = pluginrpc.Respond(p.client, frame, p.usageCache.reply)
 		return
 	}

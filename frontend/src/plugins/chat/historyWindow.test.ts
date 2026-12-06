@@ -1,9 +1,22 @@
-import { describe, expect, it } from "vitest";
-import { mergeMessageWindow, readingAnchor, withReadingAnchor } from "./historyWindow";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mergeMessageWindow, storeTaskSourceAnchor, takeTaskSourceAnchor } from "./historyWindow";
+
+function storageMock(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() { return values.size; },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => { values.delete(key); },
+    setItem: (key, value) => { values.set(key, value); },
+  };
+}
 
 function message(id: string, createdAt: number) { return { id, created_at: createdAt }; }
 
 describe("Task history window", () => {
+  beforeEach(() => { vi.stubGlobal("localStorage", storageMock()); });
   it("deduplicates, deletes and caps the DOM window at 300 messages", () => {
     const initial = Array.from({ length: 300 }, (_, index) => message(`m${index}`, index + 1));
     const result = mergeMessageWindow(initial, [message("m0", 1), message("m300", 301), message("m301", 302), { ...message("m2", 3), deleted: true }]);
@@ -34,12 +47,24 @@ describe("Task history window", () => {
     expect(forward.evictedNewer).toBe(false);
   });
 
-  it("keeps reading anchors isolated by view-local Task id", () => {
-    const anchors = withReadingAnchor({}, "task-a", { createdAt: 10, messageId: "m10" });
-    const updated = withReadingAnchor(anchors, "task-b", { createdAt: 20, messageId: "m20" });
-    expect(readingAnchor(updated, "task-a")).toEqual({ createdAt: 10, messageId: "m10" });
-    expect(readingAnchor(updated, "task-b")).toEqual({ createdAt: 20, messageId: "m20" });
-    expect(readingAnchor(updated, "task-c")).toBeUndefined();
-    expect(readingAnchor({ "task-a": { createdAt: -1, messageId: "bad" } }, "task-a")).toBeUndefined();
+  it("uses no persisted reading position for an ordinary Task open", () => {
+    expect(takeTaskSourceAnchor("view-a", "task-a")).toBeUndefined();
+  });
+
+  it("keeps an explicit Decision-source anchor scoped and consumes it once", () => {
+    const anchor = { createdAt: 10, messageId: "m10" };
+    storeTaskSourceAnchor("view-a", "task-a", anchor);
+    expect(takeTaskSourceAnchor("view-b", "task-a")).toBeUndefined();
+    expect(takeTaskSourceAnchor("view-a", "task-a")).toEqual(anchor);
+    expect(takeTaskSourceAnchor("view-a", "task-a")).toBeUndefined();
+  });
+
+  it("drops malformed or stale source handoffs instead of restoring old history", () => {
+    storeTaskSourceAnchor("view-a", "task-old", { createdAt: 10, messageId: "m10" });
+    expect(takeTaskSourceAnchor("view-a", "task-new")).toBeUndefined();
+    expect(takeTaskSourceAnchor("view-a", "task-old")).toBeUndefined();
+
+    localStorage.setItem("viewer:chat:view-a:sourceAnchor", "not-json");
+    expect(takeTaskSourceAnchor("view-a", "task-a")).toBeUndefined();
   });
 });

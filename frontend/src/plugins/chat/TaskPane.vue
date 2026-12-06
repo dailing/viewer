@@ -2,7 +2,6 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import type { PluginCtx } from "../../shell/ctx";
 import type { PaneChromeAction } from "../../stores/paneChrome";
-import { renderMermaidIn } from "../../utils/markdownRender";
 import { useInputSessionsStore } from "../../stores/inputSessions";
 import ComposerBox from "./ComposerBox.vue";
 import TurnContent from "./TurnContent.vue";
@@ -13,7 +12,7 @@ import { decisionResponsePayload, decisionVoiceContextId, type DecisionResponseI
 import { useVoiceStore } from "../voice/voiceStore";
 import { chatIdForView, resolveChatView, setChatViewTask } from "./viewInstances";
 import { formatChatTime as formatTime } from "./chatTime";
-import { mergeMessageWindow, readingAnchor, withReadingAnchor, type MessageWindowEviction, type ReadingAnchor } from "./historyWindow";
+import { mergeMessageWindow, takeTaskSourceAnchor, type MessageWindowEviction, type ReadingAnchor } from "./historyWindow";
 import { backgroundSnapshot, reduceBackgroundEvent } from "./backgroundState";
 import type { BackgroundTurn, Chat, ChatBlock, ChatBlockList, ChatHistory, ChatList, ChatMessage, Decision, QueuedMessage, Role, RunningTurn, Task, TaskList, TurnTarget, TurnTargetEntry, Workspace } from "./types";
 import { errorText } from "./types";
@@ -45,9 +44,12 @@ const selectedBackground = computed(() => backgroundTurns.value.get(backgroundOp
 const turnTargets = ref<Map<string, TurnTargetEntry>>(new Map());
 const error = ref("");
 const loading = ref(false);
+const historyReady = ref(false);
+let followLatest = true;
+let queueRefreshPending = false;
+let timelineObserver: ResizeObserver | undefined;
 let historyGeneration = 0;
 let bootstrapped = false;
-let anchorTimer: ReturnType<typeof setTimeout> | undefined;
 const hasOlder = ref(false);
 const hasNewer = ref(false);
 const renaming = ref(false);
@@ -55,6 +57,17 @@ const renameText = ref("");
 const summaryOpen = ref(false);
 const responseDrafts = ref<Record<string, string>>({});
 const thread = ref<HTMLElement | null>(null);
+const timelineContent = ref<HTMLElement | null>(null);
+function alignLatest(): void {
+  if (followLatest && thread.value) thread.value.scrollTop = thread.value.scrollHeight;
+}
+watch([thread, timelineContent], ([viewport, content]) => {
+  timelineObserver?.disconnect();
+  if (!viewport || !content) return;
+  timelineObserver = new ResizeObserver(alignLatest);
+  timelineObserver.observe(viewport);
+  timelineObserver.observe(content);
+}, { flush: "post" });
 const selectedRoleIds = computed({ get: () => inputs.session(inputSessionId)?.selectedRoleIds ?? [], set: (value: string[]) => inputs.patch(inputSessionId, { selectedRoleIds: value }) });
 const composerExpanded = ref(false);
 const composerRef = ref<{ focus: () => void } | null>(null);
@@ -86,12 +99,9 @@ async function loadTasks(): Promise<void> {
   tasks.value = result.tasks;
   if (!tasks.value.some((task) => task.id === currentTaskId.value)) currentTaskId.value = openTasks.value[0]?.id ?? tasks.value[0]?.id ?? "";
 }
-function savedReadingAnchor(taskId: string): ReadingAnchor | undefined {
-  return readingAnchor(ctx.storage.get("readingAnchors", {}), taskId);
-}
-function saveReadingAnchor(taskId = currentTaskId.value): void {
+function visibleReadingAnchor(): ReadingAnchor | undefined {
   const element = thread.value;
-  if (!taskId || !element) return;
+  if (!element) return undefined;
   const container = element.getBoundingClientRect();
   const candidates = [...element.querySelectorAll<HTMLElement>("[data-message-id]")];
   const closest = candidates.reduce<HTMLElement | undefined>((best, candidate) => {
@@ -100,12 +110,7 @@ function saveReadingAnchor(taskId = currentTaskId.value): void {
   }, undefined);
   const messageId = closest?.dataset.messageId;
   const message = messages.value.find((item) => item.id === messageId);
-  if (!message) return;
-  ctx.storage.set("readingAnchors", withReadingAnchor(ctx.storage.get("readingAnchors", {}), taskId, { createdAt: message.created_at, messageId: message.id }));
-}
-function scheduleAnchorSave(): void {
-  if (anchorTimer !== undefined) clearTimeout(anchorTimer);
-  anchorTimer = setTimeout(() => { anchorTimer = undefined; saveReadingAnchor(); }, 150);
+  return message ? { createdAt: message.created_at, messageId: message.id } : undefined;
 }
 function groupAnchorId(group: TimelineGroup): string | undefined {
   return group.user?.id ?? group.items.find((item) => item.message)?.message?.id;
@@ -129,7 +134,7 @@ async function loadHistory(around?: { createdAt: number; messageId: string }): P
   const taskId = currentTaskId.value;
   const generation = ++historyGeneration;
   if (!taskId) { messages.value = []; blocks.value = []; return; }
-  loading.value = true; error.value = "";
+  loading.value = true; historyReady.value = false; followLatest = !around; error.value = "";
   try {
     const request: Record<string, unknown> = { task_id: taskId, include_messages: true, limit: 50 };
     if (around) { request.around = around.createdAt; request.message_id = around.messageId; }
@@ -146,13 +151,26 @@ async function loadHistory(around?: { createdAt: number; messageId: string }): P
     decisions.value = decisionResult.decisions;
     await loadVisibleBlocks(taskId, generation, true);
     await nextTick();
-    if (around) document.querySelector(`[data-message-id="${around.messageId}"]`)?.scrollIntoView({ block: "center" });
-    if (thread.value) await renderMermaidIn(thread.value);
-    if (!around && thread.value) thread.value.scrollTop = thread.value.scrollHeight;
-  } catch (cause) { if (generation === historyGeneration) error.value = errorText(cause); } finally { if (generation === historyGeneration) loading.value = false; }
+    if (taskId !== currentTaskId.value || generation !== historyGeneration) return;
+    if (around) thread.value?.querySelector(`[data-message-id="${around.messageId}"]`)?.scrollIntoView({ block: "center", behavior: "instant" });
+    else alignLatest();
+    historyReady.value = true;
+  } catch (cause) {
+    if (generation === historyGeneration) {
+      error.value = errorText(cause);
+      await nextTick();
+      if (generation === historyGeneration) { alignLatest(); historyReady.value = true; }
+    }
+  } finally {
+    if (generation === historyGeneration) {
+      loading.value = false;
+      if (queueRefreshPending) { queueRefreshPending = false; onQueue(); }
+    }
+  }
 }
 async function loadOlder(): Promise<void> {
   const first = messages.value[0]; if (!first || !hasOlder.value || loading.value) return;
+  followLatest = false;
   const element = thread.value; const previousHeight = element?.scrollHeight ?? 0;
   const previousAnchorTop = messageOffset(first.id);
   const taskId = currentTaskId.value;
@@ -185,29 +203,30 @@ async function loadNewer(): Promise<void> {
   if (element && previousAnchorTop !== undefined && nextAnchorTop !== undefined) element.scrollTop += nextAnchorTop - previousAnchorTop;
 }
 function onScroll(): void {
-  const element = thread.value; if (!element) return;
-  scheduleAnchorSave();
-  if (element.scrollTop < 80) void loadOlder().catch((cause) => { error.value = errorText(cause); });
+  const element = thread.value; if (!element || !historyReady.value || loading.value) return;
+  followLatest = !hasNewer.value && element.scrollHeight - element.scrollTop - element.clientHeight < 2;
+  if (!followLatest && element.scrollTop < 80) void loadOlder().catch((cause) => { error.value = errorText(cause); });
   if (element.scrollHeight - element.scrollTop - element.clientHeight < 80) void loadNewer().catch((cause) => { error.value = errorText(cause); });
 }
 async function bootstrap(): Promise<void> {
   try {
     const [chatResult, workspace] = await Promise.all([ctx.bus.request("chat:_:chats:list", {}) as Promise<ChatList>, ctx.bus.request("chat:_:workspace:get", {}) as Promise<Workspace>]);
     chat.value = chatResult.chats.find((item) => item.id === chatId) ?? null; roles.value = workspace.roles;
-    await loadTasks(); bootstrapped = true; await loadHistory(savedReadingAnchor(currentTaskId.value));
-  } catch (cause) { error.value = errorText(cause); }
+    await loadTasks(); bootstrapped = true; await loadHistory(takeTaskSourceAnchor(viewKey, currentTaskId.value));
+  } catch (cause) { error.value = errorText(cause); historyReady.value = true; }
 }
-watch(currentTaskId, (taskId, previous) => {
-  if (taskId === previous) return;
+watch(currentTaskId, (taskId) => {
+  historyReady.value = false; followLatest = true; queueRefreshPending = false;
   summaryOpen.value = false;
   backgroundOpenTurnId.value = "";
   backgroundTurns.value = new Map();
-  if (previous) saveReadingAnchor(previous);
-  if (!taskId) { historyGeneration += 1; messages.value = []; blocks.value = []; return; }
+  messages.value = []; blocks.value = []; decisions.value = [];
+  hasOlder.value = false; hasNewer.value = false;
+  if (!taskId) { historyGeneration += 1; return; }
   ctx.storage.set("currentTaskId", taskId); inputs.setTask(inputSessionId, taskId);
   setChatViewTask(viewKey, taskId);
   window.dispatchEvent(new CustomEvent("viewer:task-current", { detail: { viewKey, taskId } }));
-  if (bootstrapped) void loadHistory(savedReadingAnchor(taskId));
+  if (bootstrapped) void loadHistory();
 }, { flush: "sync" });
 watchEffect(() => {
   const task = currentTask.value;
@@ -335,7 +354,11 @@ function onTurn(frame: { value?: unknown }): void {
   if (value.agent || value.provider || value.model) noteTarget(value.turn_id, value as TurnTarget);
   if (value.task_id) tasks.value = tasks.value.map((task) => task.id === value.task_id ? { ...task, running: value.phase !== "completed" } : task);
 }
-function onQueue(): void { if (currentTaskId.value) void loadHistory(savedReadingAnchor(currentTaskId.value)); }
+function onQueue(): void {
+  if (!bootstrapped || !currentTaskId.value) return;
+  if (loading.value) { queueRefreshPending = true; return; }
+  void loadHistory(followLatest ? undefined : visibleReadingAnchor());
+}
 function onBackground(frame: { value?: unknown }): void {
   const value = frame.value as BackgroundTurn | undefined;
   if (!value || value.chat_id !== chatId || value.task_id !== currentTaskId.value) return;
@@ -357,7 +380,10 @@ function onSummary(frame: { value?: unknown }): void {
 }
 function onExternalSourceOpen(event: Event): void {
   const detail = (event as CustomEvent<{ viewKey?: string; anchor?: ReadingAnchor }>).detail;
-  if (detail?.viewKey === viewKey && detail.anchor) void loadHistory(detail.anchor);
+  if (detail?.viewKey === viewKey && detail.anchor) {
+    takeTaskSourceAnchor(viewKey, currentTaskId.value);
+    void loadHistory(detail.anchor);
+  }
 }
 onMounted(() => {
   inputs.activate(inputSessionId); if (currentTaskId.value) { inputs.setTask(inputSessionId, currentTaskId.value); setChatViewTask(viewKey, currentTaskId.value); window.dispatchEvent(new CustomEvent("viewer:task-current", { detail: { viewKey, taskId: currentTaskId.value } })); }
@@ -365,8 +391,8 @@ onMounted(() => {
   ctx.bus.subscribe(`chat:${chatId}:message`, onMessage); ctx.bus.subscribe(`chat:${chatId}:block`, onBlock); ctx.bus.subscribe("chat:_:turn", onTurn); ctx.bus.subscribe("chat:_:background", onBackground); ctx.bus.subscribe("chat:_:queue", onQueue); ctx.bus.subscribe("chat:_:task", onTask); ctx.bus.subscribe("chat:_:decision", onDecision); ctx.bus.subscribe("chat:_:task-summary", onSummary); void bootstrap();
 });
 onBeforeUnmount(() => {
-  if (anchorTimer !== undefined) clearTimeout(anchorTimer);
-  saveReadingAnchor();
+  historyGeneration += 1;
+  timelineObserver?.disconnect();
   window.dispatchEvent(new CustomEvent("viewer:task-current", { detail: { viewKey, taskId: "" } }));
   window.removeEventListener("viewer:task-open-source", onExternalSourceOpen);
   ctx.bus.unsubscribe(`chat:${chatId}:message`, onMessage); ctx.bus.unsubscribe(`chat:${chatId}:block`, onBlock); ctx.bus.unsubscribe("chat:_:turn", onTurn); ctx.bus.unsubscribe("chat:_:background", onBackground); ctx.bus.unsubscribe("chat:_:queue", onQueue); ctx.bus.unsubscribe("chat:_:task", onTask); ctx.bus.unsubscribe("chat:_:decision", onDecision); ctx.bus.unsubscribe("chat:_:task-summary", onSummary);
@@ -412,7 +438,9 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </section>
-      <div ref="thread" class="timeline" @scroll.passive="onScroll">
+      <div v-if="!historyReady" class="history-loading" role="status">加载中…</div>
+      <div ref="thread" class="timeline" :class="{ 'timeline-positioning': !historyReady }" :aria-busy="!historyReady" @scroll.passive="onScroll">
+        <div ref="timelineContent">
         <button v-if="hasOlder" class="page-button" type="button" @click="loadOlder">加载更早消息</button><div v-if="loading && messages.length === 0" class="empty-state">加载中…</div>
         <article v-for="group in timeline" :key="group.id" class="turn-box" :class="{ user: group.user }" :data-message-id="groupAnchorId(group)">
           <header class="turn-header">
@@ -444,6 +472,7 @@ onBeforeUnmount(() => {
           </div>
         </article>
         <button v-if="hasNewer" class="page-button" type="button" @click="loadNewer">加载更新消息</button><div v-if="!loading && timeline.length === 0" class="empty-state">这个 Task 还没有消息。</div>
+        </div>
       </div>
     </section>
     <div v-if="ended" class="ended-banner">Task 已结束。输入并发送消息将继续此 Task。</div>
@@ -465,6 +494,9 @@ onBeforeUnmount(() => {
   </div>
 </template>
 <style scoped>
+.timeline-positioning { visibility: hidden; }
+.history-loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--color-text-muted); pointer-events: none; }
+.timeline { overflow-anchor: none; scroll-behavior: auto; }
 .task-chat{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;position:relative;color:var(--color-text)}.spin{display:inline-block;animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.rename-row,.error-row{align-items:center;display:flex;gap:5px;padding:5px 8px}.rename-row input{background:var(--color-surface);border:1px solid var(--color-border);color:var(--color-text);flex:1;min-width:0;padding:4px 6px}.error-row{color:var(--bs-danger);font-size:var(--font-size-ui-small)}.error-row button{margin-left:auto}.task-body{display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden}.timeline{flex:1;min-height:0;overflow-y:auto;padding:8px}.task-composer{border-top:1px solid var(--color-border);flex:0 0 auto;max-height:65vh;overflow:visible;position:relative;z-index:20}
 .composer-overlay-button {
   align-items: center;

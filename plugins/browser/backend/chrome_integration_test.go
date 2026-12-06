@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,6 +172,18 @@ func TestChromeAdvancedActions(t *testing.T) {
 	}
 }
 
+func TestChromePasswordManagerPreferences(t *testing.T) {
+	manager := newIntegrationChrome(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	page, err := manager.OpenPage(ctx, "pg_password_preferences", "about:blank", defaultViewport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer page.Close(context.Background())
+	assertPasswordManagerPreferences(t, filepath.Join(manager.config.ProfileDir, "Default", "Preferences"))
+}
+
 func TestChromeHumanInputEvents(t *testing.T) {
 	manager := newIntegrationChrome(t)
 	server := browserFixtureServer(t)
@@ -234,6 +250,98 @@ func TestChromeHumanInputEvents(t *testing.T) {
 	result := integrationAction(t, page, "evaluate", map[string]any{"expression": `document.getElementById("name").value`})
 	if result["value"] != "" {
 		t.Fatalf("human keyboard input did not edit the focused field: %#v", result["value"])
+	}
+	click("#password")
+	if err := page.Input(ctx, map[string]any{"type": "insertText", "text": "manual-test-only"}); err != nil {
+		t.Fatal(err)
+	}
+	password := integrationAction(t, page, "evaluate", map[string]any{"expression": `document.getElementById("password").value`})
+	if password["value"] != "manual-test-only" {
+		t.Fatal("password-manager preferences blocked manual password entry")
+	}
+}
+
+func integrationChannelDelta(a, b uint32) int64 {
+	if a > b {
+		return int64(a - b)
+	}
+	return int64(b - a)
+}
+
+func TestChromeContentCaptureMatchesViewport(t *testing.T) {
+	manager := newIntegrationChrome(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, `<!doctype html><title>Capture grid</title><style>html,body{margin:0}div{height:25vh}#a{background:#f00}#b{background:#0f0}#c{background:#00f}#d{background:#ff0}</style><div id=a>capture ready</div><div id=b></div><div id=c></div><div id=d></div>`)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	viewport := Viewport{CSSWidth: 800, CSSHeight: 600, PixelWidth: 1200, PixelHeight: 900, RenderScale: 1.5, PageZoom: 1}
+	page, err := manager.OpenPage(ctx, "pg_content_capture", server.URL, viewport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer page.Close(context.Background())
+	integrationAction(t, page, "wait", map[string]any{"text": "capture ready"})
+	chrome := page.(*chromePage)
+	if chrome.captureTop <= 0 {
+		t.Fatal("Chrome content capture did not measure the browser toolbar")
+	}
+
+	// Newer Chrome versions may defer the first native X11 paint until a
+	// compositor screenshot requests a frame.
+	integrationAction(t, page, "screenshot", map[string]any{"format": "png"})
+
+	captureDir := t.TempDir()
+	capturePath := filepath.Join(captureDir, "x11-content-2.png")
+	capturePattern := filepath.Join(captureDir, "x11-content-%d.png")
+	command := exec.CommandContext(ctx, "ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-f", "x11grab", "-window_id", fmt.Sprint(chrome.xid),
+		"-framerate", "10", "-video_size", fmt.Sprintf("%dx%d", viewport.CSSWidth, viewport.CSSHeight+chrome.captureTop),
+		"-draw_mouse", "0", "-i", manager.display,
+		"-vf", fmt.Sprintf("crop=%d:%d:0:%d,scale=%d:%d", viewport.CSSWidth, viewport.CSSHeight, chrome.captureTop, viewport.PixelWidth, viewport.PixelHeight),
+		"-frames:v", "2", "-y", capturePattern,
+	)
+	command.Env = append(command.Environ(), "DISPLAY="+manager.display)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("capture X11 content: %v: %s", err, output)
+	}
+	captureData, err := os.ReadFile(capturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured, err := png.Decode(bytes.NewReader(captureData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	screenshot := integrationAction(t, page, "screenshot", map[string]any{"format": "png"})
+	screenshotData, err := base64.StdEncoding.DecodeString(stringField(screenshot, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := png.Decode(bytes.NewReader(screenshotData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captured.Bounds().Dx() != viewport.PixelWidth || captured.Bounds().Dy() != viewport.PixelHeight || captured.Bounds() != expected.Bounds() {
+		t.Fatalf("capture bounds = %v, CDP screenshot bounds = %v", captured.Bounds(), expected.Bounds())
+	}
+
+	stepX, stepY := max(1, viewport.PixelWidth/32), max(1, viewport.PixelHeight/32)
+	var difference, samples int64
+	for y := 0; y < viewport.PixelHeight; y += stepY {
+		for x := 0; x < viewport.PixelWidth; x += stepX {
+			cr, cg, cb, ca := captured.At(x, y).RGBA()
+			er, eg, eb, ea := expected.At(x, y).RGBA()
+			difference += integrationChannelDelta(cr, er) + integrationChannelDelta(cg, eg) + integrationChannelDelta(cb, eb) + integrationChannelDelta(ca, ea)
+			samples += 4
+		}
+	}
+	meanDifference := float64(difference) / float64(samples*65535)
+	if meanDifference > 0.005 {
+		t.Fatalf("X11 content differs from CDP viewport (mean channel difference %.4f); capture is offset", meanDifference)
 	}
 }
 

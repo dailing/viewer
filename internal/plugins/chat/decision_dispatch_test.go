@@ -84,6 +84,86 @@ func TestAssociateDecisionOrdinaryReplies(t *testing.T) {
 	}
 }
 
+func TestQueuedReplyResolvesDecisionCreatedAfterAdmission(t *testing.T) {
+	p, chat, task, workspace := newDispatchTestPlugin(t, true)
+	request := dispatchTestRequest(task.ID, "dispatch-queued", "queued ordinary reply")
+	request.RoleIDs = []string{"role-a"}
+	reply, user, err := p.dispatchMessage(chat, workspace, request, map[string]any{"role_ids": []string{"role-a"}})
+	if err != nil || reply["status"] != "queued" || user == nil {
+		t.Fatalf("queued admission reply=%#v user=%#v err=%v", reply, user, err)
+	}
+
+	// The preceding Turn finishes only after the second message was admitted,
+	// so its pending Decision did not exist when dispatchMessage first ran
+	// associateDecision.
+	now := nowMillis()
+	turn := &Turn{ID: "turn-before-queue", ChatID: chat.ID, TaskID: task.ID, RoleID: "role-a", DispatchID: "dispatch-first", StartedAt: now}
+	if err := p.store.db.Create(turn).Error; err != nil {
+		t.Fatal(err)
+	}
+	assistant := &Message{ID: "message-before-queue", ChatID: chat.ID, TaskID: task.ID, TurnID: turn.ID,
+		Role: "assistant", Text: "第一轮完成。\n<viewer-decision>\nversion: 1\nkind: choice\nquestion: 第一轮后续\noption: 继续\n</viewer-decision>", SenderFrom: "role", RoleID: "role-a", CreatedAt: now + 1}
+	if err := p.store.addMessage(assistant); err != nil {
+		t.Fatal(err)
+	}
+	p.detectDecision(turn)
+	var decision Decision
+	if err := p.store.db.Where("source_turn_id = ?", turn.ID).First(&decision).Error; err != nil {
+		t.Fatal(err)
+	}
+	if decision.Status != "pending" {
+		t.Fatalf("Decision before dequeue=%#v", decision)
+	}
+
+	key := lineKey(chat.ID, task.ID)
+	p.mu.Lock()
+	p.busy[key] = false
+	p.mu.Unlock()
+	p.startQueued(key)
+
+	resolved, err := p.decision(decision.ID)
+	if err != nil || resolved.Status != "resolved" || resolved.Response != request.Message || resolved.ResolvedDispatchID != request.DispatchID {
+		t.Fatalf("Decision after dequeue=%#v err=%v", resolved, err)
+	}
+}
+
+func TestQueuedDedicatedReplyDoesNotResolveLaterDecision(t *testing.T) {
+	p, chat, task, workspace := newDispatchTestPlugin(t, true)
+	now := nowMillis()
+	original := &Decision{ID: "decision-original", ChatID: chat.ID, TaskID: task.ID, SourceTurnID: "turn-original",
+		RoleID: "role-a", Version: 1, Kind: "choice", OptionsJSON: "[]", Status: "pending", CreatedAt: now, UpdatedAt: now}
+	if err := p.store.db.Create(original).Error; err != nil {
+		t.Fatal(err)
+	}
+	request := dispatchTestRequest(task.ID, "dispatch-dedicated", "dedicated reply")
+	request.RoleIDs = []string{"role-a"}
+	request.DecisionID = original.ID
+	reply, _, err := p.dispatchMessage(chat, workspace, request, map[string]any{"role_ids": []string{"role-a"}, "decision_id": original.ID})
+	if err != nil || reply["status"] != "queued" {
+		t.Fatalf("dedicated admission reply=%#v err=%v", reply, err)
+	}
+	resolved, err := p.decision(original.ID)
+	if err != nil || resolved.Status != "resolved" {
+		t.Fatalf("original Decision=%#v err=%v", resolved, err)
+	}
+	later := &Decision{ID: "decision-later", ChatID: chat.ID, TaskID: task.ID, SourceTurnID: "turn-later",
+		RoleID: "role-a", Version: 1, Kind: "choice", OptionsJSON: "[]", Status: "pending", CreatedAt: now + 1, UpdatedAt: now + 1}
+	if err := p.store.db.Create(later).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	key := lineKey(chat.ID, task.ID)
+	p.mu.Lock()
+	p.busy[key] = false
+	p.mu.Unlock()
+	p.startQueued(key)
+
+	pending, err := p.decision(later.ID)
+	if err != nil || pending.Status != "pending" || pending.ResolvedDispatchID != "" {
+		t.Fatalf("later Decision=%#v err=%v", pending, err)
+	}
+}
+
 func TestDecisionAlwaysIncludesEndCurrentTaskOption(t *testing.T) {
 	marker := parseDecisionMarker("<viewer-decision>\nversion: 1\nkind: choice\nquestion: Continue?\noption: First path\noption: Second path\n</viewer-decision>")
 	if marker == nil {

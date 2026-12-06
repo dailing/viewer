@@ -70,13 +70,13 @@ function setKimiPreference(): void {
   if (detailsID.value !== null && selectedKimi.value !== null) detailsID.value = selectedKimi.value.id;
 }
 
-async function refresh(force = false): Promise<void> {
+async function refresh(): Promise<void> {
   if (!busState.connected) return;
   const current = ++generation;
   loading.value = true;
   const [kimi, codex] = await Promise.allSettled([
-    bus.request("llm:_:usage", { force }),
-    bus.request("viewer.agent-codex:_:usage", { force }),
+    bus.request("llm:_:usage", {}),
+    bus.request("viewer.agent-codex:_:usage", {}),
   ]);
   if (current !== generation) return;
   if (kimi.status === "fulfilled") {
@@ -155,7 +155,7 @@ onBeforeUnmount(() => {
       </span>
     </button>
 
-    <button v-if="visibleAccounts.length === 0" type="button" class="usage-empty" :disabled="loading" @click="refresh(true)">
+    <button v-if="visibleAccounts.length === 0" type="button" class="usage-empty" :disabled="loading" @click="refresh()">
       <i class="bi" :class="loading ? 'bi-arrow-repeat usage-spin' : 'bi-speedometer2'" />
       <span>{{ loading ? '读取额度…' : (kimiError || codexError || '点击读取额度') }}</span>
     </button>
@@ -165,7 +165,7 @@ onBeforeUnmount(() => {
       <div class="usage-details-head">
         <strong>{{ shortAccountName(detailsAccount) }}</strong>
         <span v-if="detailsAccount.plan" class="usage-plan">{{ detailsAccount.plan }}</span>
-        <button type="button" title="刷新全部额度" :disabled="loading" @click="refresh(true)"><i class="bi" :class="loading ? 'bi-arrow-repeat usage-spin' : 'bi-arrow-clockwise'" /></button>
+        <button type="button" title="刷新全部额度" :disabled="loading" @click="refresh()"><i class="bi" :class="loading ? 'bi-arrow-repeat usage-spin' : 'bi-arrow-clockwise'" /></button>
         <button type="button" title="关闭详情" @click="closeDetails"><i class="bi bi-x-lg" /></button>
       </div>
 

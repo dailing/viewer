@@ -12,6 +12,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -77,6 +78,9 @@ func NewChromeManager(config ChromeConfig) (*ChromeManager, error) {
 	}
 	if err := os.MkdirAll(filepath.Join(config.ProfileDir, "downloads"), 0o700); err != nil {
 		return nil, err
+	}
+	if err := disablePasswordManagerPrompts(config.ProfileDir); err != nil {
+		return nil, fmt.Errorf("disable Chrome password prompts: %w", err)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -459,6 +463,9 @@ type chromePage struct {
 	slot     int
 	conn     *cdpConn
 
+	captureTop         int
+	captureTopMeasured bool
+
 	tabMu         sync.Mutex
 	tabs          map[string]*chromeTab
 	activeTabID   string
@@ -469,28 +476,42 @@ type chromePage struct {
 	currentSnapshot *pageSnapshot
 }
 
-func (p *chromePage) StreamTarget() (string, uint32) {
-	return p.manager.display, p.xid
+func (p *chromePage) StreamTarget() (string, uint32, int) {
+	return p.manager.display, p.xid, p.captureTop
 }
 
 func (p *chromePage) SetViewport(ctx context.Context, viewport Viewport) error {
-	window, err := p.manager.browser.call(ctx, "Browser.getWindowForTarget", map[string]any{"targetId": p.targetID}, nil)
+	windowID, err := p.windowID(ctx, p.targetID)
 	if err != nil {
-		return err
-	}
-	var bounds struct {
-		WindowID int `json:"windowId"`
-	}
-	if err := json.Unmarshal(window, &bounds); err != nil {
 		return err
 	}
 	left := (p.slot % 3) * 2600
 	top := (p.slot / 3) * 1500
-	if _, err := p.manager.browser.call(ctx, "Browser.setWindowBounds", map[string]any{"windowId": bounds.WindowID, "bounds": map[string]any{"windowState": "normal"}}, nil); err != nil {
+	if _, err := p.manager.browser.call(ctx, "Browser.setWindowBounds", map[string]any{"windowId": windowID, "bounds": map[string]any{"windowState": "normal"}}, nil); err != nil {
 		return err
 	}
-	if _, err := p.manager.browser.call(ctx, "Browser.setWindowBounds", map[string]any{"windowId": bounds.WindowID, "bounds": map[string]any{"left": left, "top": top, "width": viewport.PixelWidth, "height": viewport.PixelHeight}}, nil); err != nil {
+	if _, err := p.manager.browser.call(ctx, "Browser.setWindowBounds", map[string]any{"windowId": windowID, "bounds": map[string]any{"left": left, "top": top, "width": viewport.CSSWidth, "height": viewport.CSSHeight}}, nil); err != nil {
 		return err
+	}
+	if !p.captureTopMeasured {
+		if _, err := p.conn.call(ctx, "Emulation.clearDeviceMetricsOverride", map[string]any{}, nil); err != nil {
+			return err
+		}
+		geometry, err := p.evaluate(ctx, "({outerHeight:window.outerHeight,innerHeight:window.innerHeight,devicePixelRatio:window.devicePixelRatio})")
+		if err != nil {
+			return err
+		}
+		scale := numberField(geometry, "devicePixelRatio")
+		if scale <= 0 {
+			scale = 1
+		}
+		p.captureTop = max(0, int(math.Round((numberField(geometry, "outerHeight")-numberField(geometry, "innerHeight"))*scale)))
+		p.captureTopMeasured = true
+	}
+	if p.captureTop > 0 {
+		if _, err := p.manager.browser.call(ctx, "Browser.setWindowBounds", map[string]any{"windowId": windowID, "bounds": map[string]any{"height": viewport.CSSHeight + p.captureTop}}, nil); err != nil {
+			return err
+		}
 	}
 	_, err = p.conn.call(ctx, "Emulation.setDeviceMetricsOverride", map[string]any{
 		"width": viewport.CSSWidth, "height": viewport.CSSHeight,

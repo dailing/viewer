@@ -4,7 +4,7 @@ import type { PluginCtx } from "../../shell/ctx";
 import DecisionEntry from "./DecisionEntry.vue";
 import { decisionResponsePayload, decisionVoiceContextId, mergeDecision, type DecisionResponseIntent } from "../chat/decisionInput";
 import { useVoiceStore } from "../voice/voiceStore";
-import { storeTaskReadingAnchor } from "../chat/historyWindow";
+import { storeTaskSourceAnchor } from "../chat/historyWindow";
 import { ensureTaskView } from "../chat/viewInstances";
 import type { Decision, DecisionList } from "../chat/types";
 import { errorText } from "../chat/types";
@@ -103,7 +103,7 @@ async function openSource(decision: Decision): Promise<void> {
     const target = await ctx.bus.request("chat:_:decisions:open", { decision_id: decision.id }) as { created_at: number; source_message_id: string };
     const viewKey = ensureTaskView(decision.chat_id, decision.task_id);
     const anchor = { createdAt: target.created_at, messageId: target.source_message_id };
-    storeTaskReadingAnchor(viewKey, decision.task_id, anchor);
+    storeTaskSourceAnchor(viewKey, decision.task_id, anchor);
     await ctx.shell.open({ paneType: "chat", instanceId: viewKey });
     window.dispatchEvent(new CustomEvent("viewer:task-open-source", { detail: { viewKey, anchor } }));
   } catch (cause) { error.value = errorText(cause); }

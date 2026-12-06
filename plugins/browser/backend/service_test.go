@@ -150,7 +150,7 @@ func (d *fakeDriver) SetViewport(_ context.Context, viewport Viewport) error {
 }
 func (d *fakeDriver) Navigate(_ context.Context, rawURL string) error  { d.url = rawURL; return nil }
 func (d *fakeDriver) Metadata(context.Context) (string, string, error) { return d.url, d.title, nil }
-func (d *fakeDriver) StreamTarget() (string, uint32)                   { return ":0", 123 }
+func (d *fakeDriver) StreamTarget() (string, uint32, int)              { return ":0", 123, 0 }
 func (d *fakeDriver) Close(context.Context) error                      { d.closed = true; return nil }
 
 type fakeBackend struct{ drivers map[string]*fakeDriver }
@@ -174,7 +174,7 @@ type fakeStream struct {
 	stops    int
 }
 
-func (s *fakeStream) Ensure(_ context.Context, _ string, _ uint32, viewport Viewport, video VideoSettings) error {
+func (s *fakeStream) Ensure(_ context.Context, _ string, _ uint32, _ int, viewport Viewport, video VideoSettings) error {
 	s.viewport, s.video = viewport, video
 	s.ensures++
 	return nil

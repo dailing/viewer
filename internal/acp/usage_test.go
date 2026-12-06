@@ -11,3 +11,10 @@ func TestParseTokenUsageRequiresActualUsage(t *testing.T) {
 		t.Fatalf("usage=%#v", usage)
 	}
 }
+
+func TestParsePromptUsageAliasesKeepsCacheAndThoughtSubsets(t *testing.T) {
+	usage := ParseTokenUsage("usage_update", map[string]any{"inputTokens": 100.0, "outputTokens": 20.0, "totalTokens": 120.0, "cachedReadTokens": 40.0, "cachedWriteTokens": 10.0, "thoughtTokens": 5.0})
+	if usage == nil || *usage.TotalTokens != 120 || *usage.InputTokens != 100 || *usage.CachedInputTokens != 40 || *usage.CacheWriteInputTokens != 10 || *usage.ReasoningOutputTokens != 5 {
+		t.Fatalf("prompt usage = %#v", usage)
+	}
+}

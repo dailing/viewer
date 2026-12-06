@@ -1,6 +1,10 @@
 # Viewer Plugin Framework 设计文档
 
-> 状态：**草案 v1.43**（2026-11-18）。本文档是架构决策的唯一权威来源，逐节评审、迭代定稿。只记录已决定的内容，不记录决策过程。**线路级协议规范见 `docs/plugin-protocol.md`。**
+> 状态：**草案 v1.47**（2026-12-06）。本文档是架构决策的唯一权威来源，逐节评审、迭代定稿。只记录已决定的内容，不记录决策过程。**线路级协议规范见 `docs/plugin-protocol.md`。**
+> v1.47 变更：**排队普通消息在出队时补齐 Decision 关联**——消息入队后、上一轮结束时新生成的 pending Decision，会在该消息实际出队执行前由这条普通回复 resolved，并记录其 dispatch；入队时已关联的不重复处理，队列顺序与 Auto Route 不变。
+> v1.46 变更：**Agent 本地文件链接**——非 Raw Turn 的统一 Viewer post-prompt 要求以 `viewer-file:///绝对路径` Markdown 链接呈现本地文件；共享 TurnContent 拦截该 scheme 并经 Shell 打开 file-viewer，其他网页链接与 Raw 注入边界不变。
+> v1.45 变更：**Task 普通打开直接定位最新消息**——打开或切换 Task 时清除上一 Task 时间线，请求最新历史页并直接置底，不再保存或恢复普通滚动锚点；只有 Decision 来源跳转使用一次性锚点。
+> v1.44 变更：**Metrics 来源归属与 Hermes 采集补齐**——保留 ACP prompt 响应 usage，Hermes 按会话进程累计差值记账；聚合保留执行时来源与跨日期 Turn 归属，前端新增来源覆盖、热力图详情/指标切换/日期筛选、交互曲线和 CSV。
 > v1.43 变更：**Metrics 双账本与真实 Token 采集**——Agent 每次模型响应的 usage 持久化到 Chat 的 `agent_token_usages`，Viewer 自身 RPC/HTTP LLM 调用及 fallback attempts 独立写入 `llm.sqlite3`；两套账不相加，缓存/reasoning 只作子集，ACP 上下文占用不算消耗。新增 Chat/LLM 聚合 RPC 和 Metrics 前端，提供筛选、趋势、热力图与 Top 10。
 > v1.42 变更：**来源 Turn 的后台进程计数与详情**——Hermes 仍是唯一声明后台进程 RPC 的 Agent；Chat 将存活进程列表绑定到来源 Turn，并在历史快照和实时事件中携带同一身份。Agent 消息标题行显示紧凑后台数量，点击打开浮层查看命令、PID 与进程会话 ID；部分进程退出时实时更新，全部结束后只移除对应 Turn 的指示。
 > v1.41 变更：**Browser Page 关闭 pane 后保留 Dock 恢复入口**——Browser Dock 列出后端状态中的所有已打开 Page，不再按 active watcher 过滤。关闭最后一个 pane 只停止观看与视频流，Page 条目仍保留，点击即可重新打开；只有显式关闭 Page 才移除条目。
@@ -460,12 +464,14 @@ slot/emits 声明 payload 类型；hello 握手与 binding 物化时校验 sourc
 - **主动播报（基本版）**：voice-control 订阅 `chat:_:turn`（全局 turn 生命周期 feed），loop 开启时 turn 完成自动念该聊天最新回复摘要（复用 chat 的 read-latest + speakable）；`stop_reason=error` 直接念「XX 的任务执行失败」（失败 turn 无新回复可读，不读陈旧消息），cancelled 静默。开关 = 前端 toggle 同步 `voice-control:_:enable {enabled}`；播报经 `voice-control:_:announce` 推前端，播放时暂停麦克风、播完恢复，防回声。
 - **端点检测不变**（v0.47 结论保留）：不用带内关键词（无法区分命令与内容）；客户端静音端点检测（AnalyserNode RMS + 自适应阈值）：命令/确认 2s、口述 4s 尾静音自动结束；关键词只出现在确认回路（整句即答案，无歧义）与退出词（命令相整句本地匹配）。TTS = 浏览器 SpeechSynthesis 单槽队列，TTS 播完才开麦。命令/确认录音跳过 LLM refine（更快、保关键词），口述沿用用户 refine 设置。
 
-### 8.12 Metrics 双账本（v1.43）
+### 8.12 Metrics 双账本（v1.44）
 
 - **Agent 真实消耗**：Agent 驱动在事件帧的可选 `usage` 中上报单次真实模型响应；Codex 只取 `tokenUsage.last`，Pi 只取 `message_end`，ACP `usage_update.used/size` 仅保留上下文占用含义。Chat 将 usage 以 `turn_events.id` 去重写入 `chat.sqlite3.agent_token_usages`，并在启动时一次性回填历史 Codex `last`。
+- **Hermes usage**：ACP 客户端保留 `session/prompt` 响应中的 usage（含 `cachedReadTokens/cachedWriteTokens/thoughtTokens`）；Hermes 将同一 Agent 进程累计值减去上一轮累计值，按 Turn 发布 `prompt_usage`，真实 notification usage 已上报时不重复计数。基线绑定会话进程，切换 Role/provider 创建的新进程独立计数。旧轮次未保存 prompt 响应，缺失数据不估算、不按会话总量摊派。
 - **Viewer 自身调用**：`llm:_:complete` 和 HTTP facade 写入独立 `llm.sqlite3` 的 `llm_calls`/`llm_call_attempts`，RPC `tracking` 仅携带 purpose 与 Chat/Task/Turn/Dispatch 关联，不转发上游。缓存输入、cache-write 和 reasoning output 是子集，不重复加入 total；缺失 usage 保持缺失并显示覆盖率，不做文本估算，两套账不相加。
 - **聚合 RPC**：`chat:_:metrics:dashboard` 汇总 Task、Prompt、Turn、Decision、工具调用和 Agent Token；`llm:_:metrics:dashboard` 汇总 Viewer call/attempt、用途、模型与 Task。两者接受 `{from,to,timezone,chat_id?,task_id?}`，按毫秒半开区间和本地日分桶。
-- **前端**：`plugins/metrics` 提供日期/Chat/Task 筛选、日/周/月趋势、活动热力图及 Task/Turn/Role/Tool Top 10；Agent 与 Viewer LLM 分 Tab，避免重复解释。
+- **来源归属**：`chat:_:metrics:dashboard.sources` 按执行时 `{role_id,name,agent,provider,model}` 分组，返回 `turns/turns_with_usage/usage_events/total_tokens`；同名 Role 用 ID 区分。Token 按发生时间筛选，关联范围外开始的 Turn，保留排行归属；Turn 数与覆盖率分母只按范围内开始时间计算。
+- **前端**：`plugins/metrics` 提供日期/Chat/Task 筛选、日/周/月趋势、活动热力图及 Task/Turn/Role/Tool Top 10；Agent 与 Viewer LLM 分 Tab，避免重复解释。来源明细可搜索；热力图按独立所选指标着色，悬浮/焦点显示精确数字，点击筛选当天；曲线支持图例开关与鼠标/键盘数值查看。支持 CSV 导出、Task 选项分页和 Turn 事件触发的防抖刷新；两套 RPC 错误独立展示。
 
 ## 9. 进程模型与监督
 
@@ -657,6 +663,10 @@ my-plugin/
 
 ## 18. 修订记录
 
+- **v1.47**（2026-12-06）：**排队普通消息在出队时补齐 Decision 关联**——普通消息除入队接单时关联唯一 pending Decision 外，实际出队执行前再检查一次；因此上一轮在消息等待期间生成的 Decision 由该 queued reply resolved，记录回复文本与 `resolved_dispatch_id`，不再残留可操作 pending。既有接单关联不重复执行，其他 Task 与队列顺序不受影响。
+- **v1.46**（2026-12-04）：**Agent 本地文件链接**——统一 Viewer post-prompt 在非 Raw Turn 中注入 `viewer-file:///绝对路径` Markdown 链接规则；共享 TurnContent 解析并拦截该 scheme，经 Shell instance adapter 打开 file-viewer，不引入新的 Chat 文件数据面。
+- **v1.45**（2026-11-24）：**Task 普通打开直接定位最新消息**——打开或切换 Task 时立即清除上一 Task 时间线，请求最新历史页并置底；普通滚动位置不再持久化或恢复，只有 Decision 来源跳转使用一次性锚点。
+- **v1.44**（2026-11-20）：**Metrics 来源归属与 Hermes 采集**——ACP 保留 prompt 响应 usage；Hermes 以进程内累计差值上报且避免与通知重复。聚合新增执行时来源与覆盖率、跨日期 Turn 归属、按 Role ID 区分同名角色；前端加入热力图指标/详情/日期筛选、交互曲线、来源搜索、Task 分页和 CSV 导出。
 - **v1.43**（2026-11-18）：**Metrics 双账本与真实 Token 采集**——统一 Agent usage 模型，Codex 只取 `last`、Pi 只取 `message_end`、ACP 上下文占用不计消耗；Chat 新增 `agent_token_usages`、历史 Codex 回填和 `chat:_:metrics:dashboard`。LLM 新增独立 `llm.sqlite3` call/attempt 账本、RPC/HTTP 真实 usage 与 `llm:_:metrics:dashboard`。前端新增 Metrics 插件，提供筛选、趋势、热力图和 Task/Turn/Role/Tool Top 10；缓存/reasoning 不重复加总，两套账不相加。
 
 - **v1.42**（2026-11-18）：**来源 Turn 的后台进程计数与详情**——Chat 在 background block 和实时 active/inactive 帧中保存并发布来源 `turn_id`，Task history 新增 `background_turns` 快照；进程列表变化但仍有存活项时也发布增量。`TaskPane.vue` 在来源 Agent 名称旁显示后台数量，浮层列出命令、PID 和进程会话 ID，重载后可恢复，结束事件只清除对应 Turn。当前只有 Hermes 实现 provider 后台进程 RPC，其他 Agent 不显示该入口。
@@ -885,10 +895,11 @@ my-plugin/
 - 后端：Go `internal/plugins/chat/` 负责 Task/Turn/RoleSession 编排、GORM/modernc SQLite、Decision、context、summary 与 Hindsight；provider 驱动归属独立 `viewer.agent-hermes` / `viewer.agent-codex` / `viewer.agent-opencode` / `viewer.agent-pi` 插件，chat 不 import provider-specific process。
 - **Pi 原生 RPC 驱动（v1.27）**：`viewer.agent-pi` 通过 `internal/pirpc` 直接运行 `pi --mode rpc`，不桥接 ACP。RoleSession 的 `session_id` 保存 `sessionFile` 并用 `switch_session` 恢复；具体模型候选经 `set_model`/`set_thinking_level` 生效，目录来自 `get_available_models`。一个用户 Turn 等到 `agent_settled` 才完成，`agent_end` 仍按原始事件保存；文本/推理 delta 不与 message end 重复，工具以 `toolCallId` 归并，bash 复用 command block，最终上下文用量在 Turn 结束前由 `get_session_stats` 归一化。扩展 UI 请求因 Viewer 无对应交互通道而自动取消；`write`/`edit` 不伪造 `file_change`，其余未映射语义保留为 `other` 和完整 `raw_json`。
 - 通信：Chat 能力全部经 RPC/总线事件提供，不保留 `/api/super-workspace/*` 或独立 Agent HTTP 控制面。
-- 前端：`TaskPane.vue`（多 Chat view、每视图一个 Active Task，300 条有限消息窗口与独立阅读锚点）、`TasksPage.vue`（独立 `chat-tasks` singleton，跨 Chat 筛选与 50 条游标分页）、`TurnContent.vue`（Task 与 Decision 上下文共用的正文/activity 渲染）、`DecisionCard.vue`（内联与全局共用）、`viewInstances.ts`、`inputDispatch.ts`、`inputSessions.ts`；设置仍由 `ChatSettings.vue` 统一承载 Chats/Roles/Routes。独立 `decision-center` 前端插件承载全局 singleton、pending 优先单列表、历史状态色、badge、来源 Turn 展开与来源跳转。
+- 前端：`TaskPane.vue`（多 Chat view、每视图一个 Active Task，300 条有限消息窗口；普通打开或切换 Task 直接定位最新消息，Decision 来源跳转使用一次性锚点）、`TasksPage.vue`（独立 `chat-tasks` singleton，跨 Chat 筛选与 50 条游标分页）、`TurnContent.vue`（Task 与 Decision 上下文共用的正文/activity 渲染）、`DecisionCard.vue`（内联与全局共用）、`viewInstances.ts`、`inputDispatch.ts`、`inputSessions.ts`；设置仍由 `ChatSettings.vue` 统一承载 Chats/Roles/Routes。独立 `decision-center` 前端插件承载全局 singleton、pending 优先单列表、历史状态色、badge、来源 Turn 展开与来源跳转。
 - Instance：Chat view 为 multi，adapter 接受 `{chatId, initialTaskId?}` 并返回稳定 view id；`chat-tasks` 与独立插件的 `decision-center` 均为 singleton `main`。Agent runtime 移出 chat：独立 headless `viewer.agent-hermes` / `viewer.agent-codex` / `viewer.agent-opencode` / `viewer.agent-pi` 插件经统一 `start/prompt/cancel` 与事件 RPC 工作；Turn 持有 Task、Role 与 execution target，RoleSession 以 `(chat_id, task_id, role_id)` 持久化。
 - slots：`tasks:create/list/get/patch/end`、`tasks:summary`、`tasks:summary-retry`、`tasks:export`、`turns:list`、`role-sessions:invalidate`、`send-message`（`task_id` 必填，可带 `continue_turn_id`）、`stop`、`queued-cancel`/`queued-update`、`draft:get/set`、`blocks:list`、`chats:list/reorder`、`decisions:list/open/context/respond/cancel`。emits：`chat:_:task`、`chat:_:turn`、`chat:_:task-summary`、`chat:_:decision`、`chat:{id}:message/block`、`chat:_:queue`。
 - **消息渲染（v0.30，v0.57 工具层升级，v0.59 折叠口径）**：一 turn 一盒（user 消息独立盒；role turn 一盒），盒顶 info 条 = 角色图标+名 + 时间（+活跃态 spinner）；盒内 segments 严格按 `occurred_at` 交错——`messages` 文本段走 markdown 渲染；连续 ≥3 条小灰行活动（tool_call/tool_result/file_change/command/thinking/error）收成 `Tools ×N` 第一层（仅正文文本打断），展开后每项仍是可展开第二层。单项外层以图标+语义类型+命令/路径摘要+状态+时间显示，摘要 220 字符封顶；内层按 Command/Path/Locations/Input/Arguments/Output/Result/Changes 分区，总展示预算 9000 字符并显式标注省略，不直接渲染裸 payload JSON。markdown 管线 = markdown-it + texmath(KaTeX) + hljs（行号）+ mermaid（对齐生产版 `markdownRender.ts`）；样式 = `--markdown-*`/`--syntax-*` CSS 变量主题（亮/暗内置默认随 app theme，自定义存 localStorage `viewer.markdownTheme.v1`）。
+- **Agent 本地文件链接（v1.46）**：统一 Viewer post-prompt 在每个非 Raw fresh/resumed/bridge Turn 的用户正文后注入文件链接规则，再追 Decision 协议；Agent 以 `[label](viewer-file:///absolute/path)` 呈现可供用户查看的本地文件，空格路径使用 `<...>` 包裹目标，不使用 `file://` 或相对路径。`TurnContent.vue` 只拦截该 scheme，`fileLinks.ts` 拒绝 authority、query、fragment、相对路径和非法编码；点击经 `openShellInstance` 打开 `file-viewer`，Task 与 Decision Center 共用，普通 Web 链接不变，不引入 Chat 文件数据面、目录链接或行号定位。
 - **Task dispatch 与 session（v1.25）**：同一 Task 的 dispatch 串行排队，不再接受 `parallel_dispatch`，也不存在匿名或 lane 私有 runtime。RoleSession 始终归 `(chat_id, task_id, role_id)`；`new_each_run` 每次 dispatch fresh，composer 的 force-new 只影响下一次 dispatch。`continue_turn_id` 仅表示续接来源 Turn 的 Role/session，并优先于 new-each-run；它不创建匿名并行通道。
 - **发送接单与 Auto Route（v1.29）**：`send-message` 的同步边界是本地接单，不是 LLM 路由完成。Auto Route 先保存并发布 user Message、写入 `status=routing` 的 OperationReceipt，再立即返回；按 Task 串行的路由 worker 保证同 Task 的发送顺序，不同 Task 可并行路由。初始回执先于 worker 启动落库，完成后推进为 `running`/`queued`，失败则更新回执并持久化 `Auto Route` error block；进程恢复将未完成的 routing 回执标为 failed，不保留无状态等待。显式 `role_ids` 不调用路由 LLM；Decision 普通回复不继承来源 Turn 的 Role/session，统一进入同一异步 Auto Route。`plugins.viewer-chat.dispatch_router` 默认 `{model:"k2.8",timeout_seconds:15,extra_body:{reasoning_effort:"none",temperature:0.6}}`，经 `llm:_:complete` 逐调用读取。
 - **紧凑摘要与最近 Task context（v1.34）**：Turn、rolling Task 和 final Task Summary 只记录已完成工作及结果状态；prompt 统一要求 400 字符内、一个短段落或最多三条 bullet，仅保留对后续工作有用的文件名、决策和结果，不写未决问题、建议下一步、验证命令或结果、提交/重启状态或建议等交接信息。rolling 机制仍按精确 `source_turn_ids` 前进。fresh Context 的跨 Task 层按 `updated_at` 只读取同 Chat 最近 5 个 ended Tasks 的 completed final TaskSummary，默认 `ended_task_summary_char_budget=3000`，在候选内按正文预算取舍，不向更早 Task 回填。

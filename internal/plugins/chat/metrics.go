@@ -60,9 +60,23 @@ type metricTurnRow struct {
 }
 
 type metricRoleRow struct {
+	RoleID      string `json:"role_id"`
 	Name        string `json:"name"`
 	Turns       int64  `json:"turns"`
 	TotalTokens int64  `json:"total_tokens"`
+}
+
+// A source preserves execution-time identity even after a role is edited.
+type metricSourceRow struct {
+	RoleID         string `json:"role_id"`
+	Name           string `json:"name"`
+	Agent          string `json:"agent"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	Turns          int64  `json:"turns"`
+	TurnsWithUsage int64  `json:"turns_with_usage"`
+	UsageEvents    int64  `json:"usage_events"`
+	TotalTokens    int64  `json:"total_tokens"`
 }
 
 type metricToolRow struct {
@@ -138,7 +152,16 @@ func (p *Plugin) metricsDashboard(request chatMetricsRequest) (map[string]any, e
 	if err := metricRange(metricTaskFilter(p.store.db.Model(&Task{}), request), "created_at", from, to).Find(&createdTasks).Error; err != nil {
 		return nil, err
 	}
-	return aggregateChatMetrics(tasks, createdTasks, prompts, turns, decisions, blocks, usages, from, to, location, request.Timezone), nil
+	// Usage is selected by occurrence time; its turn may have started before
+	// this range. Load those historical identities without inflating turn counts.
+	var attribution []Turn
+	if len(usages) > 0 {
+		ids := metricRange(metricFilter(p.store.db.Model(&AgentTokenUsage{}), request), "occurred_at", from, to).Select("DISTINCT turn_id")
+		if err := metricFilter(p.store.db.Model(&Turn{}), request).Where("id IN (?)", ids).Find(&attribution).Error; err != nil {
+			return nil, err
+		}
+	}
+	return aggregateChatMetrics(tasks, createdTasks, prompts, turns, decisions, blocks, usages, from, to, location, request.Timezone, attribution), nil
 }
 
 func metricFilter(query *gorm.DB, request chatMetricsRequest) *gorm.DB {
@@ -165,7 +188,7 @@ func metricRange(query *gorm.DB, column string, from, to int64) *gorm.DB {
 	return query.Where(column+" >= ? AND "+column+" < ?", from, to)
 }
 
-func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, turns []Turn, decisions []metricDecision, blocks []metricBlock, usages []AgentTokenUsage, from, to int64, location *time.Location, timezone string) map[string]any {
+func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, turns []Turn, decisions []metricDecision, blocks []metricBlock, usages []AgentTokenUsage, from, to int64, location *time.Location, timezone string, attribution ...[]Turn) map[string]any {
 	days := map[string]*chatMetricDay{}
 	for _, date := range metrics.DayKeys(from, to, location) {
 		days[date] = &chatMetricDay{Date: date}
@@ -176,6 +199,24 @@ func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, t
 	roleRows := map[string]*metricRoleRow{}
 	toolRows := map[string]*metricToolRow{}
 	turnByID := map[string]Turn{}
+	for _, batch := range attribution {
+		for _, turn := range batch {
+			turnByID[turn.ID] = turn
+		}
+	}
+	sources := map[string]*metricSourceRow{}
+	sourceTurns := map[*metricSourceRow]map[string]bool{}
+	sourceRow := func(turn Turn, agent, provider, model string) *metricSourceRow {
+		key := turn.RoleID + "\x00" + turn.RoleName + "\x00" + agent + "\x00" + provider + "\x00" + model
+		row := sources[key]
+		if row == nil {
+			row = &metricSourceRow{RoleID: turn.RoleID, Name: fallback(turn.RoleName, fallback(turn.RoleID, "unknown")), Agent: agent, Provider: provider, Model: model}
+			sources[key] = row
+		}
+		return row
+	}
+	roleKey := func(turn Turn) string { return fallback(turn.RoleID, fallback(turn.RoleName, "unknown")) }
+	startedInRange := map[string]bool{}
 	taskByID := map[string]Task{}
 	for _, task := range tasks {
 		taskByID[task.ID] = task
@@ -206,6 +247,13 @@ func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, t
 	var completedTurns, failedTurns, turnLatency, completedLatency int64
 	for _, turn := range turns {
 		turnByID[turn.ID] = turn
+		startedInRange[turn.ID] = true
+		source := sourceRow(turn, turn.Agent, turn.Provider, turn.Model)
+		source.Turns++
+		if sourceTurns[source] == nil {
+			sourceTurns[source] = map[string]bool{}
+		}
+		sourceTurns[source][turn.ID] = true
 		if point := day(turn.StartedAt); point != nil {
 			point.Turns++
 		}
@@ -229,10 +277,10 @@ func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, t
 		if role == "" {
 			role = "unknown"
 		}
-		roleRow := roleRows[role]
+		roleRow := roleRows[roleKey(turn)]
 		if roleRow == nil {
-			roleRow = &metricRoleRow{Name: role}
-			roleRows[role] = roleRow
+			roleRow = &metricRoleRow{RoleID: turn.RoleID, Name: role}
+			roleRows[roleKey(turn)] = roleRow
 		}
 		roleRow.Turns++
 	}
@@ -269,6 +317,7 @@ func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, t
 	}
 	var input, cached, cacheWrite, output, reasoning, total, usageEvents, tokenTurns int64
 	seenTokenTurn := map[string]bool{}
+	seenSourceTurn := map[*metricSourceRow]map[string]bool{}
 	for _, usage := range usages {
 		usageEvents++
 		input += metricInt64(usage.InputTokens)
@@ -286,29 +335,57 @@ func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, t
 		task.InputTokens += metricInt64(usage.InputTokens)
 		task.OutputTokens += metricInt64(usage.OutputTokens)
 		task.TotalTokens += metricInt64(usage.TotalTokens)
-		if row := turnRows[usage.TurnID]; row != nil {
-			row.TotalTokens += metricInt64(usage.TotalTokens)
-			if !seenTokenTurn[usage.TurnID] {
-				seenTokenTurn[usage.TurnID] = true
-				tokenTurns++
+		turn := turnByID[usage.TurnID]
+		source := sourceRow(turn, fallback(usage.Agent, turn.Agent), fallback(usage.Provider, turn.Provider), fallback(usage.Model, turn.Model))
+		source.UsageEvents++
+		if startedInRange[usage.TurnID] {
+			if sourceTurns[source] == nil {
+				sourceTurns[source] = map[string]bool{}
 			}
-			turn := turnByID[usage.TurnID]
-			role := turn.RoleName
-			if role == "" {
-				role = turn.RoleID
-			}
-			if role == "" {
-				role = "unknown"
-			}
-			if roleRow := roleRows[role]; roleRow != nil {
-				roleRow.TotalTokens += metricInt64(usage.TotalTokens)
+			if !sourceTurns[source][usage.TurnID] {
+				source.Turns++
+				sourceTurns[source][usage.TurnID] = true
 			}
 		}
+		if seenSourceTurn[source] == nil {
+			seenSourceTurn[source] = map[string]bool{}
+		}
+		if startedInRange[usage.TurnID] && !seenSourceTurn[source][usage.TurnID] {
+			source.TurnsWithUsage++
+			seenSourceTurn[source][usage.TurnID] = true
+		}
+		source.TotalTokens += metricInt64(usage.TotalTokens)
+		if !seenTokenTurn[usage.TurnID] {
+			seenTokenTurn[usage.TurnID] = true
+			if startedInRange[usage.TurnID] {
+				tokenTurns++
+			}
+		}
+		row := turnRows[usage.TurnID]
+		if row == nil {
+			row = &metricTurnRow{TurnID: usage.TurnID, TaskID: usage.TaskID, TaskTitle: taskRow(usage.TaskID).Title,
+				RoleName: turn.RoleName, Provider: turn.Provider, Model: turn.Model, StartedAt: turn.StartedAt}
+			turnRows[usage.TurnID] = row
+		}
+		row.TotalTokens += metricInt64(usage.TotalTokens)
+		key := roleKey(turn)
+		if roleRows[key] == nil {
+			roleRows[key] = &metricRoleRow{RoleID: turn.RoleID, Name: fallback(turn.RoleName, key)}
+		}
+		roleRows[key].TotalTokens += metricInt64(usage.TotalTokens)
 	}
 	daily := make([]chatMetricDay, 0, len(days))
 	for _, date := range metrics.DayKeys(from, to, location) {
 		daily = append(daily, *days[date])
 	}
+	sourceList := make([]metricSourceRow, 0, len(sources))
+	for _, source := range sources {
+		sourceList = append(sourceList, *source)
+	}
+	sort.Slice(sourceList, func(i, j int) bool {
+		a, b := sourceList[i], sourceList[j]
+		return metricMore(a.TotalTokens, a.Turns, a.RoleID+a.Name+a.Agent+a.Provider+a.Model, b.TotalTokens, b.Turns, b.RoleID+b.Name+b.Agent+b.Provider+b.Model)
+	})
 	topTasks := make([]metricTaskRow, 0, len(taskRows))
 	for _, row := range taskRows {
 		topTasks = append(topTasks, *row)
@@ -332,7 +409,7 @@ func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, t
 		return metricMore(topTurns[i].TotalTokens, topTurns[i].ToolCalls, topTurns[i].TurnID, topTurns[j].TotalTokens, topTurns[j].ToolCalls, topTurns[j].TurnID)
 	})
 	sort.Slice(topRoles, func(i, j int) bool {
-		return metricMore(topRoles[i].TotalTokens, topRoles[i].Turns, topRoles[i].Name, topRoles[j].TotalTokens, topRoles[j].Turns, topRoles[j].Name)
+		return metricMore(topRoles[i].TotalTokens, topRoles[i].Turns, topRoles[i].RoleID+topRoles[i].Name, topRoles[j].TotalTokens, topRoles[j].Turns, topRoles[j].RoleID+topRoles[j].Name)
 	})
 	sort.Slice(topTools, func(i, j int) bool {
 		return metricMore(topTools[i].Calls, 0, topTools[i].Name, topTools[j].Calls, 0, topTools[j].Name)
@@ -362,7 +439,7 @@ func aggregateChatMetrics(tasks, createdTasks []Task, prompts []metricMessage, t
 			"output_tokens": output, "reasoning_output_tokens": reasoning, "total_tokens": total,
 			"average_turn_latency_ms": averageLatency, "turns_with_usage": tokenTurns, "usage_coverage_percent": coverage,
 		},
-		"daily": daily, "top_tasks": topTasks, "top_turns": topTurns, "top_roles": topRoles, "top_tools": topTools,
+		"sources": sourceList, "daily": daily, "top_tasks": topTasks, "top_turns": topTurns, "top_roles": topRoles, "top_tools": topTools,
 	}
 }
 

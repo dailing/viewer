@@ -143,6 +143,7 @@ func (p *Plugin) handleAgentEvent(frame busclient.Frame) {
 	}
 	current.sawEvent = true
 	turnID, roleID, roleName, provider := update.TurnID, current.roleID, current.roleName, current.providerKey
+	target := current.target
 	p.mu.Unlock()
 	occurredAt := nowMillis()
 	taskID, _ := p.taskForTurn(turnID)
@@ -156,7 +157,7 @@ func (p *Plugin) handleAgentEvent(frame busclient.Frame) {
 				CacheWriteInputTokens: update.Usage.CacheWriteInputTokens, OutputTokens: update.Usage.OutputTokens,
 				ReasoningOutputTokens: update.Usage.ReasoningOutputTokens, TotalTokens: update.Usage.TotalTokens, OccurredAt: occurredAt}
 			if turn, turnErr := p.store.turn(turnID); turnErr == nil && turn != nil {
-				usage.Agent, usage.Provider, usage.Model = turn.Agent, turn.Provider, turn.Model
+				usage.Agent, usage.Provider, usage.Model = fallback(target.Agent, turn.Agent), fallback(target.Provider, turn.Provider), fallback(target.Model, turn.Model)
 			}
 			if err := p.store.db.Create(usage).Error; err != nil {
 				log.Printf("viewer-chat token usage persistence failed turn_id=%s event_id=%s: %v", turnID, event.ID, err)

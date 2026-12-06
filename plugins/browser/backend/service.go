@@ -79,7 +79,7 @@ type PageDriver interface {
 	SetViewport(context.Context, Viewport) error
 	Navigate(context.Context, string) error
 	Metadata(context.Context) (string, string, error)
-	StreamTarget() (string, uint32)
+	StreamTarget() (string, uint32, int)
 	Close(context.Context) error
 }
 
@@ -645,8 +645,8 @@ func (s *Service) Watch(ctx context.Context, pageID, viewerID string, value map[
 			return nil, err
 		}
 	}
-	display, xid := page.driver.StreamTarget()
-	if err := page.stream.Ensure(ctx, display, xid, viewport, video); err != nil {
+	display, xid, captureTop := page.driver.StreamTarget()
+	if err := page.stream.Ensure(ctx, display, xid, captureTop, viewport, video); err != nil {
 		return nil, errorf("stream_error", "cannot start browser video: %v", err)
 	}
 	ticket, err := page.stream.Ticket(ctx)

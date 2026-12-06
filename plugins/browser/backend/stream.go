@@ -18,7 +18,7 @@ import (
 )
 
 type StreamController interface {
-	Ensure(context.Context, string, uint32, Viewport, VideoSettings) error
+	Ensure(context.Context, string, uint32, int, Viewport, VideoSettings) error
 	Ticket(context.Context) (map[string]any, error)
 	Stop()
 }
@@ -45,14 +45,14 @@ func NewPageStream(pageID, gatewayURL, ffmpegPath string) *PageStream {
 	return &PageStream{pageID: pageID, gatewayURL: strings.TrimRight(gatewayURL, "/"), ffmpegPath: ffmpegPath}
 }
 
-func streamSignature(display string, xid uint32, viewport Viewport, video VideoSettings) string {
-	return fmt.Sprintf("%s/%d/%dx%d/%d/%d", display, xid, viewport.PixelWidth, viewport.PixelHeight, video.FPS, video.BitrateKbps)
+func streamSignature(display string, xid uint32, captureTop int, viewport Viewport, video VideoSettings) string {
+	return fmt.Sprintf("%s/%d/%d/%dx%d/%dx%d/%d/%d", display, xid, captureTop, viewport.CSSWidth, viewport.CSSHeight, viewport.PixelWidth, viewport.PixelHeight, video.FPS, video.BitrateKbps)
 }
 
-func (s *PageStream) Ensure(ctx context.Context, display string, xid uint32, viewport Viewport, video VideoSettings) error {
+func (s *PageStream) Ensure(ctx context.Context, display string, xid uint32, captureTop int, viewport Viewport, video VideoSettings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	signature := streamSignature(display, xid, viewport, video)
+	signature := streamSignature(display, xid, captureTop, viewport, video)
 	if s.signature == signature && s.command != nil {
 		return nil
 	}
@@ -74,8 +74,9 @@ func (s *PageStream) Ensure(ctx context.Context, display string, xid uint32, vie
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-f", "x11grab", "-window_id", strconv.FormatUint(uint64(xid), 10),
-		"-framerate", strconv.Itoa(video.FPS), "-video_size", fmt.Sprintf("%dx%d", viewport.PixelWidth, viewport.PixelHeight),
+		"-framerate", strconv.Itoa(video.FPS), "-video_size", fmt.Sprintf("%dx%d", viewport.CSSWidth, viewport.CSSHeight+captureTop),
 		"-draw_mouse", "1", "-i", display,
+		"-vf", fmt.Sprintf("crop=%d:%d:0:%d,scale=%d:%d", viewport.CSSWidth, viewport.CSSHeight, captureTop, viewport.PixelWidth, viewport.PixelHeight),
 		"-an", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
 		"-profile:v", "baseline", "-pix_fmt", "yuv420p", "-threads", "2",
 		"-b:v", strconv.Itoa(video.BitrateKbps) + "k", "-maxrate", strconv.Itoa(video.BitrateKbps) + "k",

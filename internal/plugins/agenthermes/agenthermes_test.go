@@ -49,6 +49,7 @@ func TestHermesBusContractWithMockACP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("VIEWER_HERMES_COMMAND", mock)
+	t.Setenv("MOCK_ACP_USAGE", "1")
 	plugin := agenthermes.New()
 	if err := plugin.Start(ctx, url, false); err != nil {
 		t.Fatal(err)
@@ -120,6 +121,25 @@ func TestHermesBusContractWithMockACP(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 
+	assertUsage := func(turnID string) {
+		t.Helper()
+		for {
+			select {
+			case event := <-events:
+				if event.Kind != "prompt_usage" {
+					continue
+				}
+				if event.TurnID != turnID || event.Usage == nil || event.Usage.TotalTokens == nil || *event.Usage.TotalTokens != 120 || *event.Usage.CachedInputTokens != 40 {
+					t.Fatalf("prompt usage = %#v", event)
+				}
+				return
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	assertUsage("turn-1")
+
 	if _, err := caller.Request(ctx, agenthermes.PluginID+":_:prompt", map[string]any{"session_id": started.SessionID, "turn_id": "turn-2", "text": "long"}); err != nil {
 		t.Fatal(err)
 	}
@@ -147,4 +167,5 @@ func TestHermesBusContractWithMockACP(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	assertUsage("turn-2")
 }

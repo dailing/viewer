@@ -185,6 +185,17 @@ async def run() -> None:
                 assert database.execute("select count(*) from turns where task_id=?", (generated_end_task["id"],)).fetchone()[0] == 1
                 assert database.execute("select count(*) from messages where task_id=? and role='user' and text=?", (generated_end_task["id"], "结束当前 Task")).fetchone()[0] == 0
             finally: database.close()
+            queued_task = (await client.request("chat:_:tasks:create", {"chat_id": chat["id"], "title": "Queued Decision reply", "idempotency_key": "decision-queued-task-create"}))["task"]
+            first_queued = await dispatch(client, queued_task["id"], "MOCK_DECISION MOCK_DELAY queue first", role["id"], "decision-queue-first")
+            assert first_queued["status"] == "running"
+            queued_reply = await dispatch(client, queued_task["id"], "queued ordinary follow-up", role["id"], "decision-queue-second")
+            assert queued_reply["status"] == "queued"
+            before_queued = len(completions)
+            await wait_for(lambda: len(completions) >= before_queued + 2)
+            queued_history = (await decisions(client, queued_task["id"], history=True))["decisions"]
+            queued_resolved = next(item for item in queued_history if item["resolved_dispatch_id"] == queued_reply["dispatch_id"])
+            assert queued_resolved["status"] == "resolved" and queued_resolved["response"] == "queued ordinary follow-up"
+            print("PASS queued ordinary reply resolves a Decision created after admission")
             print("PASS Decision per-Turn prompt/raw boundary, parse/strip, visible source-Turn context, gateway response through async Auto Route, no-marker fallback title, latest-pending supersession and direct Task end, built-in and Agent-provided ending, idempotency and cursor list")
         finally:
             await gateway.close()

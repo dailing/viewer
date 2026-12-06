@@ -11,12 +11,13 @@
 ## 页面与视频
 
 - 每个 Page 是同一持久 Chrome profile 下的普通 Chrome window；window 内支持多个 tabs。不同 Page 共享服务器端 Cookie 和登录 session，但可分别导航、调整 viewport 和编码。
+- Chrome 启动前在独立 profile 的 `Default/Preferences` 中合并 `credentials_enable_service=false`、`profile.password_manager_enabled=false` 和 `profile.password_manager_leak_detection=false`，抑制密码保存与密码泄露原生弹层；保留其他偏好、已有密码和 Cookie，不影响网页登录或人工密码输入。
 - 后端生成 `pg_` + 128-bit 随机 ID。Agent 只能使用用户明确提供的 `page_id`；没有页面枚举、`current page` 或 `bind` 工具。
 - `browser_require` / `browser_release` 使用随机 `lease_id`。同页第二个 require 返回 `page_busy`，不会等待、抢占或改选其他页面。新建 Agent lease 时只读当前 window 各 tab 的可见状态，以人工选中的 visible tab 建立控制基线；不会调用 `bringToFront` 或切回旧 tab，续用同一 lease 也不重置该基线。
 - 人工输入与 Agent lease 互斥。人工 takeover 撤销 Agent lease，旧 Agent 的下一次调用得到 `invalid_lease`。
 - 关闭 Viewer pane 只停止观看并释放该客户端的人工控制，不关闭 Chrome Page、不中止 Agent、不释放 Agent lease。最后一名 watcher 离开后停止 FFmpeg。
 - Page ID、URL 和 viewport/video 设置持久化到 `browser-pages.json`；后端重启后重开同一 Page ID，旧 lease 全部失效。
-- Chrome 使用 Xvfb 中的 headed 普通窗口，不为每个 tab 新开 Viewer Page。FFmpeg 采集当前可见 tab 的 X11 raw window pixels，经 libx264 编码为 Annex-B H.264 access units；不使用 JPEG、CDP screencast 或 base64 图片帧。Agent 遇到 popup 或看不见的后台 tab 时不会盲点，而是得到 `page_visible_required`。
+- Chrome 使用 Xvfb 中的 headed 普通窗口，不为每个 tab 新开 Viewer Page。FFmpeg 采集当前可见 tab 的 X11 raw window pixels，按启动时测得的 Chrome 工具栏高度裁到纯网页内容，再从原生 CSS viewport 尺寸缩放到 `render_scale` 编码尺寸，经 libx264 编码为 Annex-B H.264 access units；不使用 JPEG、CDP screencast 或 base64 图片帧。Agent 遇到 popup 或看不见的后台 tab 时不会盲点，而是得到 `page_visible_required`。
 - 插件向 Gateway loopback `/api/media/publish` 发布视频。Viewer 前端通过同源 `/api/media/ticket` 和 `/api/media/webrtc` 建立 WebRTC；不会连接插件 MCP 或 Chrome 调试端口。
 - 视频不经过 Viewer Bus mailbox；页面管理、watch 和人工输入仍走 Bus RPC。
 - 人工鼠标、滚轮、文本和键盘事件由 `frontend/src/humanInput.ts` 串行发送，并共享同一次控制申请；首次点击的 press/release 和首次输入不会因等待 lease 而丢失或乱序。前端根据 `expires_at` 续订人工 lease，避免空闲超时后的第一个事件被旧 lease 拒绝。

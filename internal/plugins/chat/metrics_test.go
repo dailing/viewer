@@ -7,6 +7,71 @@ import (
 
 func metricPointer(value int64) *int64 { return &value }
 
+func TestMetricsAttributesFailoverUsageToEachExecutionSource(t *testing.T) {
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	turns := []Turn{{ID: "turn", TaskID: "task", RoleID: "role", RoleName: "GPT", Agent: "hermes", Provider: "fallback", Model: "model-b", StartedAt: from + 1}}
+	usages := []AgentTokenUsage{
+		{TurnID: "turn", TaskID: "task", Agent: "codex-app-server", Provider: "primary", Model: "model-a", TotalTokens: metricPointer(100), OccurredAt: from + 2},
+		{TurnID: "turn", TaskID: "task", Agent: "hermes", Provider: "fallback", Model: "model-b", TotalTokens: metricPointer(200), OccurredAt: from + 3},
+	}
+	result := aggregateChatMetrics(nil, nil, nil, turns, nil, nil, usages, from, from+86400000, time.UTC, "UTC")
+	sources := result["sources"].([]metricSourceRow)
+	if len(sources) != 2 || sources[0].Provider != "fallback" || sources[1].Provider != "primary" {
+		t.Fatalf("sources = %#v", sources)
+	}
+	for _, source := range sources {
+		if source.Turns != 1 || source.TurnsWithUsage != 1 {
+			t.Fatalf("source coverage = %#v", source)
+		}
+	}
+	summary := result["summary"].(map[string]any)
+	if summary["turns"] != 1 || summary["turns_with_usage"] != int64(1) || summary["total_tokens"] != int64(300) {
+		t.Fatalf("summary = %#v", summary)
+	}
+}
+
+func TestMetricsKeepsHistoricalSourcesAcrossRoleAndProviderChanges(t *testing.T) {
+	store, err := openStorePath(t.TempDir() + "/chat.sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeGORM(store.db)
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	rows := []any{
+		&Task{ID: "task", ChatID: "chat", Title: "History", CreatedAt: from},
+		&Turn{ID: "old", TaskID: "task", ChatID: "chat", RoleID: "role", RoleName: "GPT", Agent: "codex-app-server", Provider: "openai", Model: "old-model", StartedAt: from - 1},
+		&Turn{ID: "new", TaskID: "task", ChatID: "chat", RoleID: "role", RoleName: "GPT", Agent: "hermes", Provider: "custom", Model: "new-model", StartedAt: from + 1},
+		&Turn{ID: "other", TaskID: "task", ChatID: "chat", RoleID: "other-role", RoleName: "GPT", Agent: "pi", Provider: "pi-provider", Model: "third-model", StartedAt: from + 2},
+		&AgentTokenUsage{ID: "u1", EventID: "e1", TurnID: "old", TaskID: "task", ChatID: "chat", Agent: "codex-app-server", Provider: "openai", Model: "old-model", TotalTokens: metricPointer(100), OccurredAt: from + 3},
+		&AgentTokenUsage{ID: "u2", EventID: "e2", TurnID: "new", TaskID: "task", ChatID: "chat", Agent: "hermes", Provider: "custom", Model: "new-model", TotalTokens: metricPointer(200), OccurredAt: from + 4},
+	}
+	for _, row := range rows {
+		if err := store.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := (&Plugin{store: store}).metricsDashboard(chatMetricsRequest{From: from, To: from + 86400000, Timezone: "UTC", ChatID: "chat", TaskID: "task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := result["summary"].(map[string]any)
+	if summary["turns"] != 2 || summary["total_tokens"] != int64(300) || summary["usage_coverage_percent"] != float64(50) {
+		t.Fatalf("summary = %#v", summary)
+	}
+	sources := result["sources"].([]metricSourceRow)
+	if len(sources) != 3 || sources[0].Provider != "custom" || sources[0].TurnsWithUsage != 1 || sources[1].Model != "old-model" || sources[1].Turns != 0 || sources[2].UsageEvents != 0 {
+		t.Fatalf("sources = %#v", sources)
+	}
+	roles := result["top_roles"].([]metricRoleRow)
+	if len(roles) != 2 || roles[0].TotalTokens != 300 {
+		t.Fatalf("roles = %#v", roles)
+	}
+	turns := result["top_turns"].([]metricTurnRow)
+	if len(turns) != 3 || turns[1].TurnID != "old" || turns[1].RoleName != "GPT" {
+		t.Fatalf("turns = %#v", turns)
+	}
+}
+
 func TestAggregateChatMetricsSeparatesActivityAndTokenSubsets(t *testing.T) {
 	location := time.UTC
 	from := time.Date(2026, 11, 1, 0, 0, 0, 0, location).UnixMilli()

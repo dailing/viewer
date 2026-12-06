@@ -2,8 +2,9 @@
  * Markdown rendering pipeline (ported from the original viewer's
  * markdownRender.ts, framework v0.30): markdown-it + KaTeX (texmath) +
  * highlight.js with line numbers + mermaid fences. Chat text segments render
- * through renderMarkdown(); local-file link/image rewriting is dropped (the
- * file-service raw URL flow is not part of the chat data plane).
+ * through renderMarkdown(); viewer-file hyperlinks remain ordinary anchors,
+ * and Chat's TurnContent owns intercepting them and opening the Shell viewer.
+ * Shell and file-service concerns stay out of this rendering pipeline.
  */
 import MarkdownIt from "markdown-it";
 import anchor from "markdown-it-anchor";

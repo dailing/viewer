@@ -38,7 +38,7 @@ async def run() -> None:
     viewerd, mock, codex_mock, opencode_mock, pi_mock, port = Path(os.environ["VIEWERD_BIN"]), Path(__file__).with_name("mock_acp_agent.py"), Path(__file__).with_name("mock_codex_server.py"), Path(__file__).with_name("mock_opencode_agent.py"), Path(__file__).with_name("mock_pi_rpc.py"), free_port()
     with tempfile.TemporaryDirectory(prefix="viewer-chat-smoke-") as temp:
         data_dir, log_path = Path(temp) / "data", Path(temp) / "viewerd.log"
-        environment = {**os.environ, "VIEWER_HERMES_COMMAND": str(mock), "VIEWER_HERMES_PROFILE": "mock-profile", "VIEWER_HERMES_YOLO": "true", "VIEWER_CODEX_APP_SERVER_COMMAND": str(codex_mock), "VIEWER_CODEX_APP_SERVER_YOLO": "true", "VIEWER_OPENCODE_COMMAND": str(opencode_mock), "VIEWER_OPENCODE_ARGS": "acp", "VIEWER_PI_COMMAND": sys.executable, "VIEWER_PI_ARGS": str(pi_mock)}
+        environment = {**os.environ, "MOCK_ACP_USAGE": "1", "VIEWER_HERMES_COMMAND": str(mock), "VIEWER_HERMES_PROFILE": "mock-profile", "VIEWER_HERMES_YOLO": "true", "VIEWER_CODEX_APP_SERVER_COMMAND": str(codex_mock), "VIEWER_CODEX_APP_SERVER_YOLO": "true", "VIEWER_OPENCODE_COMMAND": str(opencode_mock), "VIEWER_OPENCODE_ARGS": "acp", "VIEWER_PI_COMMAND": sys.executable, "VIEWER_PI_ARGS": str(pi_mock)}
         with log_path.open("wb") as log:
             process = subprocess.Popen([str(viewerd), "--plugins=config-store,llm,viewer.agent-hermes,viewer.agent-codex,viewer.agent-opencode,viewer.agent-pi,chat", "--kernel-port", str(port), "--data-dir", str(data_dir)], env=environment, stdout=log, stderr=subprocess.STDOUT)
         client = BusClient(f"ws://127.0.0.1:{port}/ws", CALLER, request_timeout=25.0)
@@ -140,6 +140,13 @@ async def run() -> None:
             assert stopped_again["stopped"] is False
             print("AGENT_EVENT_SAMPLE", json.dumps(agent_events[0], separators=(",", ":")))
             print("PASS routing policy, catalog aggregation, async agent event, and idempotent stop")
+            hermes_metrics = await client.request("chat:_:metrics:dashboard", {"chat_id": chat["id"], "timezone": "UTC"})
+            assert hermes_metrics["summary"]["total_tokens"] == 360, hermes_metrics["summary"]
+            assert hermes_metrics["summary"]["usage_events"] == 3
+            assert len(hermes_metrics["sources"]) == 2 and all(row["agent"] == "hermes" for row in hermes_metrics["sources"])
+            assert sorted(row["total_tokens"] for row in hermes_metrics["sources"]) == [120, 240]
+            print("PASS Hermes prompt usage counts per-session deltas across turns and keeps role attribution")
+
 
             routing["routing_policies"].extend([
                 {"id": "codex-policy", "name": "Codex", "enabled": True, "auto_failover": False, "max_attempts": 0, "candidates": [{"id": "codex-default", "name": "Codex mock", "agent_id": "codex-app-server", "provider_id": "openai-subscription", "model_id": "gpt-test", "enabled": True, "parameters": {}}]},

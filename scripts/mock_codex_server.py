@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 
@@ -26,10 +27,25 @@ for line in sys.stdin:
         # codex ≥0.151 wire shape: models under "data".
         send({"id": request_id, "result": {"data": [{"id": "gpt-test"}, {"id": "fail-start"}]}})
     elif method == "account/rateLimits/read":
+        if os.environ.get("MOCK_CODEX_USAGE_ERROR"):
+            send({"id": request_id, "error": {"code": -32603, "message": os.environ["MOCK_CODEX_USAGE_ERROR"]}})
+            continue
+        used_percent = 5
+        count_path = os.environ.get("MOCK_CODEX_USAGE_COUNT")
+        if count_path:
+            try:
+                with open(count_path, encoding="utf-8") as count_file:
+                    calls = int(count_file.read() or "0")
+            except FileNotFoundError:
+                calls = 0
+            calls += 1
+            with open(count_path, "w", encoding="utf-8") as count_file:
+                count_file.write(str(calls))
+            used_percent += calls - 1
         snapshot = {
             "limitId": "codex",
             "planType": "plus",
-            "primary": {"usedPercent": 5, "windowDurationMins": 300, "resetsAt": 1794854971},
+            "primary": {"usedPercent": used_percent, "windowDurationMins": 300, "resetsAt": 1794854971},
             "secondary": {"usedPercent": 25, "windowDurationMins": 10080, "resetsAt": 1795173670},
         }
         send({"id": request_id, "result": {"rateLimits": snapshot, "rateLimitsByLimitId": {"codex": snapshot}}})

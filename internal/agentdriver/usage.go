@@ -4,7 +4,8 @@ import (
 	"strconv"
 )
 
-// TokenUsage is the provider-neutral accounting for one actual model response.
+// TokenUsage accounts for actual model consumption. Drivers emit per-response
+// usage or a non-overlapping cumulative delta for one turn.
 // InputTokens includes cached and cache-write input. CachedInputTokens,
 // CacheWriteInputTokens and ReasoningOutputTokens are subsets, never addends.
 // Nil means the provider did not report that field; it does not mean zero.

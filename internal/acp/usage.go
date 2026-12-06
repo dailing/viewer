@@ -14,10 +14,10 @@ func ParseTokenUsage(updateKind string, data map[string]any) *agentdriver.TokenU
 	}
 	usage := &agentdriver.TokenUsage{
 		InputTokens:           agentdriver.Int64Field(data, "prompt_tokens", "promptTokens", "input_tokens", "inputTokens"),
-		CachedInputTokens:     agentdriver.Int64Field(data, "cached_input_tokens", "cachedInputTokens", "cached_tokens", "cachedTokens"),
-		CacheWriteInputTokens: agentdriver.Int64Field(data, "cache_write_input_tokens", "cacheWriteInputTokens"),
+		CachedInputTokens:     agentdriver.Int64Field(data, "cached_input_tokens", "cachedInputTokens", "cached_tokens", "cachedTokens", "cachedReadTokens", "cached_read_tokens"),
+		CacheWriteInputTokens: agentdriver.Int64Field(data, "cache_write_input_tokens", "cacheWriteInputTokens", "cachedWriteTokens", "cached_write_tokens"),
 		OutputTokens:          agentdriver.Int64Field(data, "completion_tokens", "completionTokens", "output_tokens", "outputTokens"),
-		ReasoningOutputTokens: agentdriver.Int64Field(data, "reasoning_output_tokens", "reasoningOutputTokens"),
+		ReasoningOutputTokens: agentdriver.Int64Field(data, "reasoning_output_tokens", "reasoningOutputTokens", "thoughtTokens", "thought_tokens"),
 		TotalTokens:           agentdriver.Int64Field(data, "total_tokens", "totalTokens"),
 	}
 	return usage.Finalize()

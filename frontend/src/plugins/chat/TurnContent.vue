@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { renderMarkdown, renderMermaidIn } from "../../utils/markdownRender";
 import { openShellInstance } from "../../shell/instances";
 import ToolActivity from "./ToolActivity.vue";
-import { parseViewerFilePath } from "./fileLinks";
+import { parseViewerFilePath, viewerFileLinkOpensNewPane } from "./fileLinks";
 import { activityGroupSummary, groupActivityItems } from "./toolPresentation";
 import { formatChatTime as formatTime } from "./chatTime";
 import { visibleMessageText, visibleTurnItems, type ChatTimelineItem } from "./turnContent";
@@ -25,7 +25,11 @@ function openFileLink(event: MouseEvent): void {
   event.preventDefault();
   const path = parseViewerFilePath(anchor.getAttribute("href") ?? "");
   if (path === null) return;
-  void openShellInstance({ paneType: "file-viewer", params: { path } });
+  void openShellInstance({
+    paneType: "file-viewer",
+    params: { path },
+    newPane: viewerFileLinkOpensNewPane(event),
+  });
 }
 async function renderDiagrams(): Promise<void> {
   await nextTick();

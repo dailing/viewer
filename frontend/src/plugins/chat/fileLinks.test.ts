@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderMarkdown } from "../../utils/markdownRender";
-import { parseViewerFilePath } from "./fileLinks";
+import { parseViewerFilePath, viewerFileLinkOpensNewPane } from "./fileLinks";
 
 describe("Viewer file links", () => {
   it("resolves absolute paths and decodes URL-escaped file names", () => {
@@ -25,6 +25,12 @@ describe("Viewer file links", () => {
 
   it("rejects malformed URL escapes", () => {
     expect(parseViewerFilePath("viewer-file:///mnt/a/%ZZ")).toBeNull();
+  });
+
+  it("uses browser-style modified clicks to force a new pane", () => {
+    expect(viewerFileLinkOpensNewPane({ ctrlKey: false, metaKey: false })).toBe(false);
+    expect(viewerFileLinkOpensNewPane({ ctrlKey: true, metaKey: false })).toBe(true);
+    expect(viewerFileLinkOpensNewPane({ ctrlKey: false, metaKey: true })).toBe(true);
   });
 
   it("passes explicit file links through the production Markdown renderer", () => {

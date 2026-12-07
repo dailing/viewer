@@ -63,11 +63,8 @@ watch(() => props.items, renderDiagrams);
 <style scoped>
 .turn-content { min-width: 0; }
 .markdown-content {
-  --markdown-render-body-size: calc(var(--markdown-body-font-size) * 4 / 5);
   --markdown-render-paragraph-line-height: 1.48;
-  --markdown-render-paragraph-size: calc(var(--markdown-body-font-size) * 4 / 5);
   --markdown-render-pre-padding: 8px;
-  font-size: var(--markdown-render-body-size);
   line-height: var(--markdown-render-paragraph-line-height);
   max-width: 100%;
   min-width: 0;

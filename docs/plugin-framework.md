@@ -1,6 +1,7 @@
 # Viewer Plugin Framework 设计文档
 
-> 状态：**草案 v1.47**（2026-12-06）。本文档是架构决策的唯一权威来源，逐节评审、迭代定稿。只记录已决定的内容，不记录决策过程。**线路级协议规范见 `docs/plugin-protocol.md`。**
+> 状态：**草案 v1.48**（2026-12-07）。本文档是架构决策的唯一权威来源，逐节评审、迭代定稿。只记录已决定的内容，不记录决策过程。**线路级协议规范见 `docs/plugin-protocol.md`。**
+> v1.48 变更：**Chat 消息正文直接使用内容字号**——移除 TurnContent 对内容基准额外叠加的正文 ×4/5 紧凑系数；Settings 的内容字号就是聊天消息与共享 Decision 来源消息的实际正文字号，UI 字号仍只控制界面与控件。标题、代码及细节钉值规则不变。
 > v1.47 变更：**排队普通消息在出队时补齐 Decision 关联**——消息入队后、上一轮结束时新生成的 pending Decision，会在该消息实际出队执行前由这条普通回复 resolved，并记录其 dispatch；入队时已关联的不重复处理，队列顺序与 Auto Route 不变。
 > v1.46 变更：**Agent 本地文件链接**——非 Raw Turn 的统一 Viewer post-prompt 要求以 `viewer-file:///绝对路径` Markdown 链接呈现本地文件；共享 TurnContent 拦截该 scheme 并经 Shell 打开 file-viewer，其他网页链接与 Raw 注入边界不变。
 > v1.45 变更：**Task 普通打开直接定位最新消息**——打开或切换 Task 时清除上一 Task 时间线，请求最新历史页并直接置底，不再保存或恢复普通滚动锚点；只有 Decision 来源跳转使用一次性锚点。
@@ -663,6 +664,7 @@ my-plugin/
 
 ## 18. 修订记录
 
+- **v1.48**（2026-12-07）：**Chat 消息正文直接使用内容字号**——移除共享 TurnContent 的 ×4/5 正文缩放，聊天消息和 Decision 来源消息的正文与 Settings 内容字号一致；UI 字号不再与默认聊天正文形成误导性的同值，既有标题、代码和细节钉值优先级不变。
 - **v1.47**（2026-12-06）：**排队普通消息在出队时补齐 Decision 关联**——普通消息除入队接单时关联唯一 pending Decision 外，实际出队执行前再检查一次；因此上一轮在消息等待期间生成的 Decision 由该 queued reply resolved，记录回复文本与 `resolved_dispatch_id`，不再残留可操作 pending。既有接单关联不重复执行，其他 Task 与队列顺序不受影响。
 - **v1.46**（2026-12-04）：**Agent 本地文件链接**——统一 Viewer post-prompt 在非 Raw Turn 中注入 `viewer-file:///绝对路径` Markdown 链接规则；共享 TurnContent 解析并拦截该 scheme，经 Shell instance adapter 打开 file-viewer，不引入新的 Chat 文件数据面。
 - **v1.45**（2026-11-24）：**Task 普通打开直接定位最新消息**——打开或切换 Task 时立即清除上一 Task 时间线，请求最新历史页并置底；普通滚动位置不再持久化或恢复，只有 Decision 来源跳转使用一次性锚点。

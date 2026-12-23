@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+if [ -d "$HOME/Android/Sdk/platform-tools" ]; then
+  export PATH="$HOME/Android/Sdk/platform-tools:$PATH"
+fi
+if ! command -v go >/dev/null 2>&1 && [ -x /home/linuxbrew/.linuxbrew/bin/go ]; then
+  export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
+fi
+exec go run . --frontend-dir ../frontend/dist "$@"

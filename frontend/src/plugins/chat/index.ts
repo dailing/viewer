@@ -9,11 +9,18 @@ import { dockUnreadStateFor, isErrorStopReason, markTaskRead, markTurnCompleted 
 import { chatDockGroups } from "./dockGroups";
 import { chatInputRPC } from "./inputDispatch";
 import { chatIdForView, createAdditionalChatView, ensureDefaultChatView, ensureTaskView, resolveChatView, restoreChatView, type ChatViewParams } from "./viewInstances";
-import type { ChatList, Task, TaskList } from "./types";
+import type { Chat, ChatList, Task, TaskList } from "./types";
 
 function sessionChatId(session: InputSession): string {
   const params = session.params as ChatViewParams | undefined;
   return typeof params?.chatId === "string" && params.chatId !== "" ? params.chatId : session.instanceId;
+}
+
+function compareSidebarTasks(a: Task, b: Task): number {
+  return Number(b.running === true) - Number(a.running === true)
+    || Number(b.pinned) - Number(a.pinned)
+    || b.updated_at - a.updated_at
+    || a.id.localeCompare(b.id);
 }
 
 /** The Task-first Dock includes every open Task, but only metadata: message
@@ -32,11 +39,7 @@ async function listAllOpenTasks(ctx: PluginCtx): Promise<Task[]> {
     if (result.has_more !== true || result.next_updated_at === undefined || !result.next_id) break;
     cursor = { updatedAt: result.next_updated_at, id: result.next_id };
   }
-  return [...byId.values()].sort((a, b) =>
-    Number(b.running === true) - Number(a.running === true)
-    || Number(b.pinned) - Number(a.pinned)
-    || b.updated_at - a.updated_at
-    || a.id.localeCompare(b.id));
+  return [...byId.values()].sort(compareSidebarTasks);
 }
 
 function createDockProvider(ctx: PluginCtx): DockProvider {
@@ -82,17 +85,70 @@ function createDockProvider(ctx: PluginCtx): DockProvider {
       },
     })));
   };
-  let refreshGeneration = 0;
-  const refresh = async (): Promise<void> => {
-    const generation = ++refreshGeneration;
-    const [result, tasks] = await Promise.all([
-      ctx.bus.request("chat:_:chats:list", {}) as Promise<ChatList>,
-      listAllOpenTasks(ctx),
-    ]);
-    if (generation !== refreshGeneration) return;
-    chats = result.chats;
-    sidebarTasks = tasks;
+  const upsertTask = (task: Task): void => {
+    const byId = new Map(sidebarTasks.map((item) => [item.id, item]));
+    const previous = byId.get(task.id);
+    byId.set(task.id, {
+      ...previous,
+      ...task,
+      chat_name: task.chat_name ?? previous?.chat_name,
+      running: task.running ?? previous?.running,
+    });
+    sidebarTasks = [...byId.values()].sort(compareSidebarTasks);
     sync();
+  };
+  const removeTask = (taskId: string): void => {
+    sidebarTasks = sidebarTasks.filter((task) => task.id !== taskId);
+    sync();
+  };
+  let refreshRunning = false;
+  let refreshRequested = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  const refresh = async (): Promise<void> => {
+    if (disposed) return;
+    refreshRequested = true;
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+    if (refreshRunning) return;
+    refreshRunning = true;
+    try {
+      while (refreshRequested && !disposed) {
+        refreshRequested = false;
+        try {
+          const [result, tasks] = await Promise.all([
+            ctx.bus.request("chat:_:chats:list", {}) as Promise<ChatList>,
+            listAllOpenTasks(ctx),
+          ]);
+          if (disposed) return;
+          // An event arrived while this snapshot was loading. Keep the newer
+          // incremental state and reconcile again instead of applying stale rows.
+          if (refreshRequested) continue;
+          chats = result.chats;
+          sidebarTasks = tasks;
+          sync();
+        } catch (error) {
+          console.error("chat Dock refresh failed", error);
+          refreshRequested = false;
+          if (!disposed) {
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              void refresh();
+            }, 1000);
+          }
+        }
+      }
+    } finally {
+      refreshRunning = false;
+    }
+  };
+  const requestRefresh = (): void => { void refresh(); };
+  const updateTaskRunning = (taskId: string, running: boolean): void => {
+    const task = sidebarTasks.find((item) => item.id === taskId);
+    if (task) upsertTask({ ...task, running });
+    requestRefresh();
   };
   watch(
     () => [
@@ -101,9 +157,17 @@ function createDockProvider(ctx: PluginCtx): DockProvider {
     ],
     sync,
   );
-  ctx.bus.subscribe("chat:_:active", () => { void refresh(); });
-  ctx.bus.subscribe("chat:_:task", () => { void refresh(); });
-  ctx.bus.subscribe("chat:_:task-summary", () => { void refresh(); });
+  ctx.bus.subscribe("chat:_:active", requestRefresh);
+  ctx.bus.subscribe("chat:_:task", (frame) => {
+    const task = frame.value as Task | undefined;
+    if (!task?.id || typeof task.chat_id !== "string" || task.chat_id === "") {
+      requestRefresh();
+      return;
+    }
+    if (task.status === "ended") removeTask(task.id);
+    else upsertTask(task);
+    requestRefresh();
+  });
   ctx.bus.subscribe("chat:_:turn", (frame) => {
     const value = frame.value as { chat_id?: string; task_id?: string; phase?: string; stop_reason?: string; role_name?: string } | undefined;
     if (value === undefined || typeof value.chat_id !== "string") return;
@@ -113,10 +177,16 @@ function createDockProvider(ctx: PluginCtx): DockProvider {
       if (typeof value.task_id === "string") markTurnCompleted(value.task_id, stopReason, isTaskOpen(value.chat_id, value.task_id));
       notifyTurnCompleted(value.chat_id, value.role_name, stopReason);
     }
-    void refresh().catch(() => undefined);
+    if (typeof value.task_id === "string" && value.task_id !== "") updateTaskRunning(value.task_id, value.phase === "started");
+    else requestRefresh();
   });
-  ctx.bus.subscribe("chat:_:background", () => { void refresh().catch(() => undefined); });
-  const handleChatsChanged = (): void => { void refresh(); };
+  ctx.bus.subscribe("chat:_:background", (frame) => {
+    const value = frame.value as { task_id?: string; active?: boolean } | undefined;
+    if (typeof value?.task_id === "string" && value.task_id !== "" && typeof value.active === "boolean") {
+      updateTaskRunning(value.task_id, value.active);
+    } else requestRefresh();
+  });
+  const handleChatsChanged = (): void => { requestRefresh(); };
   const handleTaskCurrent = (event: Event): void => {
     const taskId = (event as CustomEvent<{ taskId?: string }>).detail?.taskId;
     if (taskId) markTaskRead(taskId);
@@ -125,10 +195,13 @@ function createDockProvider(ctx: PluginCtx): DockProvider {
   window.addEventListener("viewer:chats-changed", handleChatsChanged);
   window.addEventListener("viewer:task-current", handleTaskCurrent);
   ctx.onDispose(() => {
+    disposed = true;
+    refreshRequested = false;
+    if (retryTimer !== undefined) clearTimeout(retryTimer);
     window.removeEventListener("viewer:chats-changed", handleChatsChanged);
     window.removeEventListener("viewer:task-current", handleTaskCurrent);
   });
-  void refresh().catch(() => undefined);
+  requestRefresh();
   return {
     type: "chat",
     icon: "bi-chat-left-text",
@@ -136,13 +209,16 @@ function createDockProvider(ctx: PluginCtx): DockProvider {
     groups,
     instances,
     create: async () => {
-      const chat = (await ctx.bus.request("chat:_:chats:create", {
+      const { task, ...chat } = (await ctx.bus.request("chat:_:chats:create", {
         name: "New Chat",
         root: ".",
         type: "group",
         member_role_ids: [],
-      })) as { id: string };
-      await refresh();
+      })) as Chat & { task?: Task };
+      chats = [...chats.filter((item) => item.id !== chat.id), chat];
+      if (task) upsertTask(task);
+      else sync();
+      requestRefresh();
       return ensureDefaultChatView(chat.id);
     },
     createForGroup: async (chatId) => {
@@ -150,7 +226,8 @@ function createDockProvider(ctx: PluginCtx): DockProvider {
         chat_id: chatId,
         idempotency_key: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
       }) as { task: Task };
-      await refresh();
+      upsertTask(result.task);
+      requestRefresh();
       return ensureTaskView(chatId, result.task.id);
     },
   };

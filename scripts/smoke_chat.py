@@ -35,14 +35,14 @@ async def send(client: BusClient, chat_id: str, **payload: Any) -> dict[str, Any
     return await client.request("chat:_:send-message", {"chat_id": chat_id, "task_id": tasks["tasks"][0]["id"], **payload})
 
 async def run() -> None:
-    viewerd, mock, codex_mock, opencode_mock, pi_mock, port = Path(os.environ["VIEWERD_BIN"]), Path(__file__).with_name("mock_acp_agent.py"), Path(__file__).with_name("mock_codex_server.py"), Path(__file__).with_name("mock_opencode_agent.py"), Path(__file__).with_name("mock_pi_rpc.py"), free_port()
+    viewerd, mock, codex_mock, opencode_mock, claude_mock, pi_mock, port = Path(os.environ["VIEWERD_BIN"]), Path(__file__).with_name("mock_acp_agent.py"), Path(__file__).with_name("mock_codex_server.py"), Path(__file__).with_name("mock_opencode_agent.py"), Path(__file__).with_name("mock_claude_agent.py"), Path(__file__).with_name("mock_pi_rpc.py"), free_port()
     with tempfile.TemporaryDirectory(prefix="viewer-chat-smoke-") as temp:
         data_dir, log_path = Path(temp) / "data", Path(temp) / "viewerd.log"
-        environment = {**os.environ, "MOCK_ACP_USAGE": "1", "VIEWER_HERMES_COMMAND": str(mock), "VIEWER_HERMES_PROFILE": "mock-profile", "VIEWER_HERMES_YOLO": "true", "VIEWER_CODEX_APP_SERVER_COMMAND": str(codex_mock), "VIEWER_CODEX_APP_SERVER_YOLO": "true", "VIEWER_OPENCODE_COMMAND": str(opencode_mock), "VIEWER_OPENCODE_ARGS": "acp", "VIEWER_PI_COMMAND": sys.executable, "VIEWER_PI_ARGS": str(pi_mock)}
+        environment = {**os.environ, "MOCK_ACP_USAGE": "1", "VIEWER_HERMES_COMMAND": str(mock), "VIEWER_HERMES_PROFILE": "mock-profile", "VIEWER_HERMES_YOLO": "true", "VIEWER_CODEX_APP_SERVER_COMMAND": str(codex_mock), "VIEWER_CODEX_APP_SERVER_YOLO": "true", "VIEWER_OPENCODE_COMMAND": str(opencode_mock), "VIEWER_OPENCODE_ARGS": "acp", "VIEWER_CLAUDE_COMMAND": str(claude_mock), "VIEWER_PI_COMMAND": sys.executable, "VIEWER_PI_ARGS": str(pi_mock)}
         with log_path.open("wb") as log:
-            process = subprocess.Popen([str(viewerd), "--plugins=config-store,llm,viewer.agent-hermes,viewer.agent-codex,viewer.agent-opencode,viewer.agent-pi,chat", "--kernel-port", str(port), "--data-dir", str(data_dir)], env=environment, stdout=log, stderr=subprocess.STDOUT)
+            process = subprocess.Popen([str(viewerd), "--plugins=config-store,llm,viewer.agent-hermes,viewer.agent-codex,viewer.agent-opencode,viewer.agent-claude,viewer.agent-pi,chat", "--kernel-port", str(port), "--data-dir", str(data_dir)], env=environment, stdout=log, stderr=subprocess.STDOUT)
         client = BusClient(f"ws://127.0.0.1:{port}/ws", CALLER, request_timeout=25.0)
-        messages: list[dict[str, Any]] = []; blocks: list[dict[str, Any]] = []; completions: list[dict[str, Any]] = []; active: list[Any] = []; catalogs: list[Any] = []; codex_catalogs: list[Any] = []; opencode_catalogs: list[Any] = []; pi_catalogs: list[Any] = []; agent_events: list[dict[str, Any]] = []; codex_events: list[dict[str, Any]] = []; opencode_events: list[dict[str, Any]] = []; pi_events: list[dict[str, Any]] = []
+        messages: list[dict[str, Any]] = []; blocks: list[dict[str, Any]] = []; completions: list[dict[str, Any]] = []; active: list[Any] = []; catalogs: list[Any] = []; codex_catalogs: list[Any] = []; opencode_catalogs: list[Any] = []; claude_catalogs: list[Any] = []; pi_catalogs: list[Any] = []; agent_events: list[dict[str, Any]] = []; codex_events: list[dict[str, Any]] = []; opencode_events: list[dict[str, Any]] = []; claude_events: list[dict[str, Any]] = []; pi_events: list[dict[str, Any]] = []
         try:
             await wait_port(port)
             registry: list[list[dict[str, Any]]] = []
@@ -54,10 +54,12 @@ async def run() -> None:
             async def collect_catalog(frame: dict[str, Any]) -> None: catalogs.append(frame["value"])
             async def collect_codex_catalog(frame: dict[str, Any]) -> None: codex_catalogs.append(frame["value"])
             async def collect_opencode_catalog(frame: dict[str, Any]) -> None: opencode_catalogs.append(frame["value"])
+            async def collect_claude_catalog(frame: dict[str, Any]) -> None: claude_catalogs.append(frame["value"])
             async def collect_pi_catalog(frame: dict[str, Any]) -> None: pi_catalogs.append(frame["value"])
             async def collect_agent_event(frame: dict[str, Any]) -> None: agent_events.append(frame["value"])
             async def collect_codex_event(frame: dict[str, Any]) -> None: codex_events.append(frame["value"])
             async def collect_opencode_event(frame: dict[str, Any]) -> None: opencode_events.append(frame["value"])
+            async def collect_claude_event(frame: dict[str, Any]) -> None: claude_events.append(frame["value"])
             async def collect_pi_event(frame: dict[str, Any]) -> None: pi_events.append(frame["value"])
             await client.subscribe("chat:*:message", collect_messages)
             await client.subscribe("chat:*:block", collect_blocks)
@@ -70,17 +72,21 @@ async def run() -> None:
             await client.subscribe("viewer.agent-codex:_:event", collect_codex_event)
             await client.subscribe("viewer.agent-opencode:_:catalog", collect_opencode_catalog)
             await client.subscribe("viewer.agent-opencode:_:event", collect_opencode_event)
+            await client.subscribe("viewer.agent-claude:_:catalog", collect_claude_catalog)
+            await client.subscribe("viewer.agent-claude:_:event", collect_claude_event)
             await client.subscribe("viewer.agent-pi:_:catalog", collect_pi_catalog)
             await client.subscribe("viewer.agent-pi:_:event", collect_pi_event)
             await client.connect()
-            await wait_for(lambda: registry and {item["manifest"]["id"] for item in registry[-1]} >= {"chat", "config-store", "viewer.agent-hermes", "viewer.agent-codex", "viewer.agent-opencode", "viewer.agent-pi"})
+            await wait_for(lambda: registry and {item["manifest"]["id"] for item in registry[-1]} >= {"chat", "config-store", "viewer.agent-hermes", "viewer.agent-codex", "viewer.agent-opencode", "viewer.agent-claude", "viewer.agent-pi"})
             await wait_for(lambda: catalogs and catalogs[-1] and catalogs[-1]["agent"] == "hermes")
             await wait_for(lambda: codex_catalogs and codex_catalogs[-1] and codex_catalogs[-1]["agent"] == "codex")
             await wait_for(lambda: opencode_catalogs and opencode_catalogs[-1] and opencode_catalogs[-1]["agent"] == "opencode")
+            await wait_for(lambda: claude_catalogs and claude_catalogs[-1] and claude_catalogs[-1]["agent"] == "claude")
             await wait_for(lambda: pi_catalogs and pi_catalogs[-1] and pi_catalogs[-1]["agent"] == "pi")
             print("CATALOG_MAILBOX_SAMPLE", json.dumps(catalogs[-1], separators=(",", ":")))
             print("CODEX_CATALOG_MAILBOX_SAMPLE", json.dumps(codex_catalogs[-1], separators=(",", ":")))
             print("OPENCODE_CATALOG_MAILBOX_SAMPLE", json.dumps(opencode_catalogs[-1], separators=(",", ":")))
+            print("CLAUDE_CATALOG_MAILBOX_SAMPLE", json.dumps(claude_catalogs[-1], separators=(",", ":")))
             print("PI_CATALOG_MAILBOX_SAMPLE", json.dumps(pi_catalogs[-1], separators=(",", ":")))
             routing = {"default_routing_policy_id": "hermes-policy", "routing_policies": [{"id": "hermes-policy", "name": "Hermes", "enabled": True, "auto_failover": True, "max_attempts": 2, "candidates": [{"id": "hermes-default", "name": "Hermes default", "agent_id": "hermes", "provider_id": "default", "model_id": "", "enabled": True, "parameters": {"profile": "mock-profile"}}]}]}
             await client.request("chat:_:routing:put", routing)
@@ -127,6 +133,7 @@ async def run() -> None:
             aggregate = await client.request("chat:_:agent-catalog", {})
             assert any(item["agent"] == "hermes" and item["online"] and item["providers"] for item in aggregate)
             assert any(item["agent"] == "opencode" and item["online"] and item["providers"] for item in aggregate)
+            assert any(item["agent"] == "claude" and item["online"] and item["providers"] for item in aggregate)
             assert any(item["agent"] == "pi" and item["online"] and item["providers"] for item in aggregate)
             print("AGGREGATE_CATALOG_SAMPLE", json.dumps(aggregate, separators=(",", ":")))
 
@@ -153,6 +160,7 @@ async def run() -> None:
                 {"id": "failover-policy", "name": "Failover", "enabled": True, "auto_failover": True, "max_attempts": 2, "candidates": [{"id": "codex-fails", "name": "Failing Codex", "agent_id": "codex-app-server", "provider_id": "openai-subscription", "model_id": "fail-start", "enabled": True, "parameters": {}}, {"id": "hermes-fallback", "name": "Hermes fallback", "agent_id": "hermes", "provider_id": "default", "model_id": "", "enabled": True, "parameters": {"profile": "mock-profile"}}]},
                 {"id": "turn-error-policy", "name": "Turn error failover", "enabled": True, "auto_failover": True, "max_attempts": 2, "candidates": [{"id": "codex-turn-error", "name": "Codex turn error", "agent_id": "codex-app-server", "provider_id": "openai-subscription", "model_id": "gpt-test", "enabled": True, "parameters": {}}, {"id": "hermes-after-turn-error", "name": "Hermes fallback", "agent_id": "hermes", "provider_id": "default", "model_id": "", "enabled": True, "parameters": {"profile": "mock-profile"}}]},
                 {"id": "opencode-policy", "name": "OpenCode", "enabled": True, "auto_failover": False, "max_attempts": 1, "candidates": [{"id": "opencode-default", "name": "OpenCode mock", "agent_id": "opencode", "provider_id": "default", "model_id": "", "enabled": True, "parameters": {}}]},
+                {"id": "claude-policy", "name": "Claude", "enabled": True, "auto_failover": False, "max_attempts": 1, "candidates": [{"id": "claude-default", "name": "Claude mock", "agent_id": "claude", "provider_id": "default", "model_id": "opus", "enabled": True, "parameters": {}}]},
                 {"id": "pi-policy", "name": "Pi", "enabled": True, "auto_failover": False, "max_attempts": 1, "candidates": [{"id": "pi-model-b", "name": "Pi mock model B", "agent_id": "pi", "provider_id": "mockprov", "model_id": "model-b", "enabled": True, "parameters": {"thinking_level": "high"}}]},
             ])
             await client.request("chat:_:routing:put", routing)
@@ -188,6 +196,24 @@ async def run() -> None:
             finally: database.close()
             print("OPENCODE_BUS_EVENT_SAMPLE", json.dumps(next(item for item in opencode_events if item["kind"] == "opencode_step"), separators=(",", ":")))
             print("PASS opencode bus start -> prompt -> event persistence -> turn-ended")
+
+            claude_role = await client.request("chat:_:roles:create", {"name": "Claude", "description": "claude", "prompt": "CLAUDE-RULE", "provider": "claude", "routing_policy_id": "claude-policy"})
+            claude_chat = await client.request("chat:_:chats:create", {"name": "Claude bus", "root": str(ROOT), "type": "direct", "member_role_ids": [claude_role["id"]]})
+            await send(client, claude_chat["id"], message="claude hello", role_ids=[claude_role["id"]])
+            await wait_for(lambda: any(item["chat_id"] == claude_chat["id"] for item in completions))
+            claude_done = next(item for item in completions if item["chat_id"] == claude_chat["id"])
+            assert claude_done["stop_reason"] == "end_turn" and claude_done["attempts"][0]["outcome"] == "completed"
+            await wait_for(lambda: any(item["chat_id"] == claude_chat["id"] and item.get("text", "").startswith("claude: ") and "claude hello" in item.get("text", "") for item in messages))
+            assert any(item["kind"] == "available_commands_update" and item["block"]["kind"] == "other" for item in claude_events)
+            assert any(item["kind"] == "agent_thought_chunk" and item["block"]["kind"] == "thinking" for item in claude_events)
+            database = sqlite3.connect(data_dir / "chat.sqlite3")
+            try:
+                assert database.execute("select count(*) from turn_events where chat_id=? and provider='claude/default'", (claude_chat["id"],)).fetchone()[0] >= 4
+                assert database.execute("select count(*) from message_blocks where chat_id=? and kind='other'", (claude_chat["id"],)).fetchone()[0] >= 1
+                assert database.execute("select model from turns where chat_id=?", (claude_chat["id"],)).fetchone()[0] == "opus"
+            finally: database.close()
+            print("CLAUDE_BUS_EVENT_SAMPLE", json.dumps(next(item for item in claude_events if item["kind"] == "available_commands_update"), separators=(",", ":")))
+            print("PASS claude bus start -> model enforcement -> prompt -> event persistence -> turn-ended")
 
             pi_role = await client.request("chat:_:roles:create", {"name": "Pi", "description": "pi", "prompt": "PI-RULE", "provider": "pi", "routing_policy_id": "pi-policy"})
             pi_chat = await client.request("chat:_:chats:create", {"name": "Pi bus", "root": str(ROOT), "type": "direct", "member_role_ids": [pi_role["id"]]})

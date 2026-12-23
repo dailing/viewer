@@ -3,6 +3,8 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch, wat
 import type { PluginCtx } from "../../shell/ctx";
 import type { PaneChromeAction } from "../../stores/paneChrome";
 import { useInputSessionsStore } from "../../stores/inputSessions";
+import ReadingPositionButton from "../../shell/ReadingPositionButton.vue";
+import { stabilizeScrollRestore } from "../../shell/readingPositions";
 import ComposerBox from "./ComposerBox.vue";
 import TurnContent from "./TurnContent.vue";
 import { activityDisplayable } from "./toolPresentation";
@@ -12,7 +14,15 @@ import { decisionResponsePayload, decisionVoiceContextId, type DecisionResponseI
 import { useVoiceStore } from "../voice/voiceStore";
 import { chatIdForView, resolveChatView, setChatViewTask } from "./viewInstances";
 import { formatChatTime as formatTime } from "./chatTime";
-import { mergeMessageWindow, takeTaskSourceAnchor, type MessageWindowEviction, type ReadingAnchor } from "./historyWindow";
+import {
+  clearTaskReadingPosition,
+  loadTaskReadingPosition,
+  mergeMessageWindow,
+  storeTaskReadingPosition,
+  takeTaskSourceAnchor,
+  type MessageWindowEviction,
+  type ReadingAnchor,
+} from "./historyWindow";
 import { backgroundSnapshot, reduceBackgroundEvent } from "./backgroundState";
 import type { BackgroundTurn, Chat, ChatBlock, ChatBlockList, ChatHistory, ChatList, ChatMessage, Decision, QueuedMessage, Role, RunningTurn, Task, TaskList, TurnTarget, TurnTargetEntry, Workspace } from "./types";
 import { errorText } from "./types";
@@ -50,6 +60,12 @@ let queueRefreshPending = false;
 let timelineObserver: ResizeObserver | undefined;
 let historyGeneration = 0;
 let bootstrapped = false;
+const savedReadingPosition = ref<ReadingAnchor | undefined>();
+const returnLoading = ref(false);
+const returnDismissed = ref(false);
+let readingPositionTimer: ReturnType<typeof setTimeout> | undefined;
+let readingInteraction = false;
+let cancelReadingRestore: (() => void) | undefined;
 const hasOlder = ref(false);
 const hasNewer = ref(false);
 const renaming = ref(false);
@@ -110,8 +126,41 @@ function visibleReadingAnchor(): ReadingAnchor | undefined {
   }, undefined);
   const messageId = closest?.dataset.messageId;
   const message = messages.value.find((item) => item.id === messageId);
-  return message ? { createdAt: message.created_at, messageId: message.id } : undefined;
+  return message && closest
+    ? { createdAt: message.created_at, messageId: message.id, offset: closest.getBoundingClientRect().top - container.top }
+    : undefined;
 }
+function saveReadingPosition(taskId = currentTaskId.value): void {
+  if (!readingInteraction || !taskId || !thread.value) return;
+  const element = thread.value;
+  const atLatest = !hasNewer.value && element.scrollHeight - element.scrollTop - element.clientHeight < 2;
+  if (atLatest) {
+    clearTaskReadingPosition(taskId);
+    return;
+  }
+  const anchor = visibleReadingAnchor();
+  if (anchor) storeTaskReadingPosition(taskId, anchor);
+}
+function scheduleReadingPositionSave(): void {
+  if (!readingInteraction) return;
+  if (readingPositionTimer !== undefined) clearTimeout(readingPositionTimer);
+  readingPositionTimer = setTimeout(() => {
+    readingPositionTimer = undefined;
+    saveReadingPosition();
+  }, 150);
+}
+function noteReadingInteraction(): void {
+  readingInteraction = true;
+  scheduleReadingPositionSave();
+}
+function prepareReadingPosition(taskId: string): void {
+  if (readingPositionTimer !== undefined) { clearTimeout(readingPositionTimer); readingPositionTimer = undefined; }
+  savedReadingPosition.value = loadTaskReadingPosition(taskId);
+  returnDismissed.value = false;
+  returnLoading.value = false;
+  readingInteraction = false;
+}
+function onPageHide(): void { saveReadingPosition(); }
 function groupAnchorId(group: TimelineGroup): string | undefined {
   return group.user?.id ?? group.items.find((item) => item.message)?.message?.id;
 }
@@ -130,16 +179,18 @@ async function loadVisibleBlocks(taskId: string, generation: number, reset: bool
     after = blockResult.next_after;
   }
 }
-async function loadHistory(around?: { createdAt: number; messageId: string }): Promise<void> {
+async function loadHistory(around?: ReadingAnchor): Promise<boolean> {
+  cancelReadingRestore?.();
+  cancelReadingRestore = undefined;
   const taskId = currentTaskId.value;
   const generation = ++historyGeneration;
-  if (!taskId) { messages.value = []; blocks.value = []; return; }
+  if (!taskId) { messages.value = []; blocks.value = []; return false; }
   loading.value = true; historyReady.value = false; followLatest = !around; error.value = "";
   try {
     const request: Record<string, unknown> = { task_id: taskId, include_messages: true, limit: 50 };
     if (around) { request.around = around.createdAt; request.message_id = around.messageId; }
     const result = await ctx.bus.request("chat:_:history", request) as ChatHistory;
-    if (taskId !== currentTaskId.value || generation !== historyGeneration) return;
+    if (taskId !== currentTaskId.value || generation !== historyGeneration) return false;
     messages.value = []; mergeMessages(result.messages ?? []);
     hasOlder.value = result.has_more === true; hasNewer.value = result.has_more_after === true;
     noteTargets(result.turn_targets);
@@ -147,20 +198,35 @@ async function loadHistory(around?: { createdAt: number; messageId: string }): P
     backgroundTurns.value = backgroundSnapshot(result.background_turns);
     queued.value = (result.queued_messages ?? []).filter((entry) => entry.task_id === taskId);
     const decisionResult = await ctx.bus.request("chat:_:decisions:list", { task_id: taskId }) as { decisions: Decision[] };
-    if (taskId !== currentTaskId.value || generation !== historyGeneration) return;
+    if (taskId !== currentTaskId.value || generation !== historyGeneration) return false;
     decisions.value = decisionResult.decisions;
     await loadVisibleBlocks(taskId, generation, true);
     await nextTick();
-    if (taskId !== currentTaskId.value || generation !== historyGeneration) return;
-    if (around) thread.value?.querySelector(`[data-message-id="${around.messageId}"]`)?.scrollIntoView({ block: "center", behavior: "instant" });
-    else alignLatest();
+    if (taskId !== currentTaskId.value || generation !== historyGeneration) return false;
+    let positioned = true;
+    if (around) {
+      const element = thread.value;
+      const target = element?.querySelector<HTMLElement>(`[data-message-id="${around.messageId}"]`);
+      if (!element || !target) positioned = false;
+      else {
+        const apply = (): void => {
+          const currentTarget = element.querySelector<HTMLElement>(`[data-message-id="${around.messageId}"]`);
+          if (!currentTarget) return;
+          if (around.offset === undefined) currentTarget.scrollIntoView({ block: "center", behavior: "instant" });
+          else element.scrollTop += currentTarget.getBoundingClientRect().top - element.getBoundingClientRect().top - around.offset;
+        };
+        cancelReadingRestore = stabilizeScrollRestore(element, apply);
+      }
+    } else alignLatest();
     historyReady.value = true;
+    return positioned;
   } catch (cause) {
     if (generation === historyGeneration) {
       error.value = errorText(cause);
       await nextTick();
       if (generation === historyGeneration) { alignLatest(); historyReady.value = true; }
     }
+    return false;
   } finally {
     if (generation === historyGeneration) {
       loading.value = false;
@@ -205,17 +271,44 @@ async function loadNewer(): Promise<void> {
 function onScroll(): void {
   const element = thread.value; if (!element || !historyReady.value || loading.value) return;
   followLatest = !hasNewer.value && element.scrollHeight - element.scrollTop - element.clientHeight < 2;
+  scheduleReadingPositionSave();
   if (!followLatest && element.scrollTop < 80) void loadOlder().catch((cause) => { error.value = errorText(cause); });
   if (element.scrollHeight - element.scrollTop - element.clientHeight < 80) void loadNewer().catch((cause) => { error.value = errorText(cause); });
+}
+async function returnToSavedReadingPosition(): Promise<void> {
+  const anchor = savedReadingPosition.value;
+  const taskId = currentTaskId.value;
+  if (!anchor || !taskId || returnLoading.value) return;
+  returnLoading.value = true;
+  readingInteraction = true;
+  const restored = await loadHistory(anchor);
+  if (taskId !== currentTaskId.value) return;
+  if (restored) {
+    returnDismissed.value = true;
+  } else {
+    clearTaskReadingPosition(taskId);
+    savedReadingPosition.value = undefined;
+    returnDismissed.value = true;
+    await loadHistory();
+    if (taskId === currentTaskId.value) error.value = "无法回到上次位置，已显示最新消息。";
+  }
+  returnLoading.value = false;
 }
 async function bootstrap(): Promise<void> {
   try {
     const [chatResult, workspace] = await Promise.all([ctx.bus.request("chat:_:chats:list", {}) as Promise<ChatList>, ctx.bus.request("chat:_:workspace:get", {}) as Promise<Workspace>]);
     chat.value = chatResult.chats.find((item) => item.id === chatId) ?? null; roles.value = workspace.roles;
-    await loadTasks(); bootstrapped = true; await loadHistory(takeTaskSourceAnchor(viewKey, currentTaskId.value));
+    await loadTasks();
+    bootstrapped = true;
+    prepareReadingPosition(currentTaskId.value);
+    const sourceAnchor = takeTaskSourceAnchor(viewKey, currentTaskId.value);
+    if (sourceAnchor) returnDismissed.value = true;
+    await loadHistory(sourceAnchor);
   } catch (cause) { error.value = errorText(cause); historyReady.value = true; }
 }
-watch(currentTaskId, (taskId) => {
+watch(currentTaskId, (taskId, previousTaskId) => {
+  if (previousTaskId) saveReadingPosition(previousTaskId);
+  prepareReadingPosition(taskId);
   historyReady.value = false; followLatest = true; queueRefreshPending = false;
   summaryOpen.value = false;
   backgroundOpenTurnId.value = "";
@@ -286,6 +379,7 @@ function openTasksPage(): void { void ctx.shell.open({ paneType: "chat-tasks", i
 async function openDecisionSource(decision: Decision): Promise<void> {
   const target = await ctx.bus.request("chat:_:decisions:open", { decision_id: decision.id }) as { created_at: number; source_message_id: string };
   if (currentTaskId.value !== decision.task_id) currentTaskId.value = decision.task_id;
+  returnDismissed.value = true;
   await loadHistory({ createdAt: target.created_at, messageId: target.source_message_id });
 }
 async function respondDecision(intent: DecisionResponseIntent): Promise<void> {
@@ -382,19 +476,25 @@ function onExternalSourceOpen(event: Event): void {
   const detail = (event as CustomEvent<{ viewKey?: string; anchor?: ReadingAnchor }>).detail;
   if (detail?.viewKey === viewKey && detail.anchor) {
     takeTaskSourceAnchor(viewKey, currentTaskId.value);
+    returnDismissed.value = true;
     void loadHistory(detail.anchor);
   }
 }
 onMounted(() => {
   inputs.activate(inputSessionId); if (currentTaskId.value) { inputs.setTask(inputSessionId, currentTaskId.value); setChatViewTask(viewKey, currentTaskId.value); window.dispatchEvent(new CustomEvent("viewer:task-current", { detail: { viewKey, taskId: currentTaskId.value } })); }
   window.addEventListener("viewer:task-open-source", onExternalSourceOpen);
+  window.addEventListener("pagehide", onPageHide);
   ctx.bus.subscribe(`chat:${chatId}:message`, onMessage); ctx.bus.subscribe(`chat:${chatId}:block`, onBlock); ctx.bus.subscribe("chat:_:turn", onTurn); ctx.bus.subscribe("chat:_:background", onBackground); ctx.bus.subscribe("chat:_:queue", onQueue); ctx.bus.subscribe("chat:_:task", onTask); ctx.bus.subscribe("chat:_:decision", onDecision); ctx.bus.subscribe("chat:_:task-summary", onSummary); void bootstrap();
 });
 onBeforeUnmount(() => {
+  saveReadingPosition();
+  if (readingPositionTimer !== undefined) clearTimeout(readingPositionTimer);
+  cancelReadingRestore?.();
   historyGeneration += 1;
   timelineObserver?.disconnect();
   window.dispatchEvent(new CustomEvent("viewer:task-current", { detail: { viewKey, taskId: "" } }));
   window.removeEventListener("viewer:task-open-source", onExternalSourceOpen);
+  window.removeEventListener("pagehide", onPageHide);
   ctx.bus.unsubscribe(`chat:${chatId}:message`, onMessage); ctx.bus.unsubscribe(`chat:${chatId}:block`, onBlock); ctx.bus.unsubscribe("chat:_:turn", onTurn); ctx.bus.unsubscribe("chat:_:background", onBackground); ctx.bus.unsubscribe("chat:_:queue", onQueue); ctx.bus.unsubscribe("chat:_:task", onTask); ctx.bus.unsubscribe("chat:_:decision", onDecision); ctx.bus.unsubscribe("chat:_:task-summary", onSummary);
 });
 </script>
@@ -402,6 +502,12 @@ onBeforeUnmount(() => {
   <div class="task-chat">
     <div v-if="renaming" class="rename-row"><input v-model="renameText" @keyup.enter="saveRename"><button type="button" @click="saveRename">保存</button><button type="button" @click="renaming = false">取消</button></div><div v-if="error" class="error-row">{{ error }}<button type="button" @click="error = ''">×</button></div>
     <section class="task-body">
+      <ReadingPositionButton
+        v-if="savedReadingPosition && !returnDismissed && historyReady"
+        :loading="returnLoading"
+        @restore="returnToSavedReadingPosition"
+        @dismiss="returnDismissed = true"
+      />
       <button
         v-if="currentTask && (currentTask.summary_preview || currentTask.summary_status)"
         class="summary-trigger"
@@ -439,7 +545,17 @@ onBeforeUnmount(() => {
         </ul>
       </section>
       <div v-if="!historyReady" class="history-loading" role="status">加载中…</div>
-      <div ref="thread" class="timeline" :class="{ 'timeline-positioning': !historyReady }" :aria-busy="!historyReady" @scroll.passive="onScroll">
+      <div
+        ref="thread"
+        class="timeline"
+        :class="{ 'timeline-positioning': !historyReady }"
+        :aria-busy="!historyReady"
+        @scroll.passive="onScroll"
+        @pointerdown="noteReadingInteraction"
+        @wheel.passive="noteReadingInteraction"
+        @touchstart.passive="noteReadingInteraction"
+        @keydown="noteReadingInteraction"
+      >
         <div ref="timelineContent">
         <button v-if="hasOlder" class="page-button" type="button" @click="loadOlder">加载更早消息</button><div v-if="loading && messages.length === 0" class="empty-state">加载中…</div>
         <article v-for="group in timeline" :key="group.id" class="turn-box" :class="{ user: group.user }" :data-message-id="groupAnchorId(group)">

@@ -1,5 +1,5 @@
-/** Server-synced File Manager instances. Directory, hidden-entry visibility and
- * paired viewer are instance state; the File Viewer plugin owns all preview state. */
+/** Server-synced File Manager instances. Directory and hidden-entry visibility
+ * are instance state; the File Viewer plugin owns all preview state. */
 import { reactive } from "vue";
 import type { BusFrame } from "@viewer/bus-sdk";
 import { bus } from "../../shell/bus";
@@ -8,7 +8,6 @@ import { randomUUID } from "../../utils/randomUUID";
 
 export interface FileManagerState {
   dir: string;
-  viewerId: string | null;
   showHidden: boolean;
 }
 
@@ -21,7 +20,7 @@ export interface FileManagerInstance {
 
 const PLUGIN_ID = "file-manager";
 const MAILBOX_PREFIX = "instance-store:file-manager:";
-const defaultState = (): FileManagerState => ({ dir: "", viewerId: null, showHidden: false });
+const defaultState = (): FileManagerState => ({ dir: "", showHidden: false });
 export const instances = reactive<FileManagerInstance[]>([]);
 
 function toWire(instance: FileManagerInstance): Record<string, unknown> {
@@ -36,7 +35,10 @@ function fromWire(id: string, value: unknown): FileManagerInstance | null {
     id,
     pinned: raw.pinned === true,
     label: typeof raw.label === "string" ? raw.label : "文件管理器",
-    state: { ...defaultState(), ...state },
+    state: {
+      dir: typeof state.dir === "string" ? state.dir : "",
+      showHidden: state.showHidden === true,
+    },
   };
 }
 

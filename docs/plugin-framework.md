@@ -1,6 +1,9 @@
 # Viewer Plugin Framework 设计文档
 
-> 状态：**草案 v1.48**（2026-12-07）。本文档是架构决策的唯一权威来源，逐节评审、迭代定稿。只记录已决定的内容，不记录决策过程。**线路级协议规范见 `docs/plugin-protocol.md`。**
+> 状态：**草案 v1.51**（2026-12-23）。本文档是架构决策的唯一权威来源，逐节评审、迭代定稿。只记录已决定的内容，不记录决策过程。**线路级协议规范见 `docs/plugin-protocol.md`。**
+> v1.51 变更：**Claude Code 接入为第五个 headless agent 插件**——新增 `viewer.agent-claude`（Go `internal/plugins/agentclaude`），经 ACP 适配器 `@agentclientprotocol/claude-agent-acp`（Claude Agent SDK）复用既有 ACP 租户契约：`start`/`prompt`/`cancel`/`catalog-refresh` RPC、`event`/`turn-ended` 帧与 retained `catalog` 邮箱不变，`VIEWER_CLAUDE_COMMAND`/`VIEWER_CLAUDE_ARGS` 控制启动（默认 `claude-agent-acp`）；适配器继承守护进程环境（`~/.claude/settings.json` 供端点/密钥/模型，`CLAUDE_CODE_EXECUTABLE` 可指定本地 `claude` 二进制）。模型维度与 opencode 同形（select 型 `model` config option 发现 + `session/set_config_option` 强制），但取值为裸别名/ID 无 provider 维度，统一归入 `default` provider；非 default provider 直接拒绝 start。`session/load` 的历史回放更新在回调安装前到达，天然丢弃。chat 默认 agents 映射新增 `claude → viewer.agent-claude`；黑盒覆盖 `scripts/mock_claude_agent.py`（确定性 smoke_chat）与 `scripts/smoke_claude_live.py`（真实端点 opt-in，不计入 smoke_all）。
+> v1.50 变更：**插件声明式 rescue 清理命令**——插件包的 `plugin.json` 可携带可选 `rescue {label, hint, command}` 块，描述一条一次性清理命令，用于回收比后端进程长寿的资源（虚拟机、守护进程等）。supervisor 新增 `supervisor:_:rescue {id}`：仅当插件进程不在运行时执行声明的 argv（相对路径相对插件目录解析，**不追加** `--kernel-ws`，90s 超时，输出截断 32 KiB 回传），core 不含任何插件专有语义。`supervisor:_:list` 载荷附带校验过的 rescue 块；插件管理面板在插件未运行且有声明时显示 hint 警示与一键清理按钮及执行结果。viewer.phone 以此提供「关闭所有虚拟机」（`backend/run --rescue-stop-avds`：停止全部 viewer-phone-avd-* 与旧版 viewer-android-emulator user unit、adb emu kill 残留 emulator 并验证清空），修复「停用插件后 AVD 仍在后台占用 CPU 且无从关机」的缺口。
+> v1.49 变更：**文件管理器每次打开独立预览**——文件选择不再更新或聚焦管理器配对的 `viewerId`，而是始终创建独立 `file-viewer` 实例并在新 Pane 打开；管理器只持久化 `{dir,showHidden}`。每个预览可独立 pin，多个固定文件同时显示在 Sidebar。
 > v1.48 变更：**Chat 消息正文直接使用内容字号**——移除 TurnContent 对内容基准额外叠加的正文 ×4/5 紧凑系数；Settings 的内容字号就是聊天消息与共享 Decision 来源消息的实际正文字号，UI 字号仍只控制界面与控件。标题、代码及细节钉值规则不变。
 > v1.47 变更：**排队普通消息在出队时补齐 Decision 关联**——消息入队后、上一轮结束时新生成的 pending Decision，会在该消息实际出队执行前由这条普通回复 resolved，并记录其 dispatch；入队时已关联的不重复处理，队列顺序与 Auto Route 不变。
 > v1.46 变更：**Agent 本地文件链接**——非 Raw Turn 的统一 Viewer post-prompt 要求以 `viewer-file:///绝对路径` Markdown 链接呈现本地文件；共享 TurnContent 拦截该 scheme 并经 Shell 打开 file-viewer，其他网页链接与 Raw 注入边界不变。
@@ -664,6 +667,8 @@ my-plugin/
 
 ## 18. 修订记录
 
+- **v1.49**（2026-12-07）：**文件管理器每次打开独立预览**——文件选择不再更新或聚焦管理器配对的 `viewerId`，而是始终创建独立 `file-viewer` 实例并在新 Pane 打开；管理器只持久化 `{dir,showHidden}`。每个预览可独立 pin，多个固定文件同时显示在 Sidebar。
+
 - **v1.48**（2026-12-07）：**Chat 消息正文直接使用内容字号**——移除共享 TurnContent 的 ×4/5 正文缩放，聊天消息和 Decision 来源消息的正文与 Settings 内容字号一致；UI 字号不再与默认聊天正文形成误导性的同值，既有标题、代码和细节钉值优先级不变。
 - **v1.47**（2026-12-06）：**排队普通消息在出队时补齐 Decision 关联**——普通消息除入队接单时关联唯一 pending Decision 外，实际出队执行前再检查一次；因此上一轮在消息等待期间生成的 Decision 由该 queued reply resolved，记录回复文本与 `resolved_dispatch_id`，不再残留可操作 pending。既有接单关联不重复执行，其他 Task 与队列顺序不受影响。
 - **v1.46**（2026-12-04）：**Agent 本地文件链接**——统一 Viewer post-prompt 在非 Raw Turn 中注入 `viewer-file:///绝对路径` Markdown 链接规则；共享 TurnContent 解析并拦截该 scheme，经 Shell instance adapter 打开 file-viewer，不引入新的 Chat 文件数据面。
@@ -846,7 +851,7 @@ my-plugin/
 | viewer.files | 功能 | `files.py`（preview_kind/tree/content/upload/delete/site/resolve-link） | 见 A.5 | 3 |
 | viewer.git | 功能 | `git_diff.py` | `sidebar/GitPanel`、`DiffViewer` | 3 |
 | viewer.chat | 功能 | super_workspace 编排 + 存储（见 A.7；agent 驱动层已拆出，v0.23；**v0.31 历史懒加载分页 + v0.32 会话缓存**） | 见 A.7 | 4 |
-| viewer.agent-hermes / agent-codex / agent-opencode / agent-pi | 功能（headless 服务插件，无 UI，v0.23；Pi 原生 RPC，v1.27） | `hermes_acp.py` + `acp_*.py` / `codex_app_server*.py` / `opencode_*.py` / `internal/pirpc` + `agentpi`（新建） | —（无前端） | 4 |
+| viewer.agent-hermes / agent-codex / agent-opencode / agent-claude / agent-pi | 功能（headless 服务插件，无 UI，v0.23；Claude ACP 适配器，v1.51；Pi 原生 RPC，v1.27） | `hermes_acp.py` + `acp_*.py` / `codex_app_server*.py` / `opencode_*.py` / `agentclaude`（新建） / `internal/pirpc` + `agentpi`（新建） | —（无前端） | 4 |
 | viewer.voice | 功能(候选 core) | `voice.py` | `VoiceTextarea`、`VoiceInputButton`、`stores/voice.ts` | 2-4 |
 | layout/shell | display 层 | — | `Workspace.vue`、`SplitNode`、`stores/layout.ts`、`stores/paneToolbar.ts`、`ViewerPane→PluginPaneHost` | 1（壳）/ 5（插件化） |
 | logging/共享 | 库 | `logging.py`、`identity.py` | `utils/paths.ts` | 各 Phase 随用 |

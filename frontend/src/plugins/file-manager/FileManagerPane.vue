@@ -10,7 +10,7 @@ import FileBrowser from "./FileBrowser.vue";
 import UploadQueuePanel from "./UploadQueuePanel.vue";
 import { getInstance, setPinned, updateState } from "./instanceStore";
 import { fileUploadQueue, uploadDirectoryChangedEvent } from "./uploadQueue";
-import { openInPairedViewer } from "./viewerTarget";
+import { openInNewViewer } from "./viewerTarget";
 
 const injectedCtx = inject<PluginCtx>("pluginCtx");
 if (injectedCtx === undefined) throw new Error("FileManagerPane must be mounted inside PluginPaneHost");
@@ -45,7 +45,7 @@ watch(showHidden, () => updateState(instanceId, { showHidden: showHidden.value }
 async function openFile(entry: FileEntry): Promise<void> {
   error.value = "";
   try {
-    await openInPairedViewer(ctx, instanceId, entry.path);
+    await openInNewViewer(ctx, entry.path);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : "无法打开文件预览";
   }

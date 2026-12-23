@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import { contentUid, type LayoutMode } from "../stores/layout";
+import { contentUid } from "../stores/layout";
 import { useLayoutStore } from "../stores/layout";
 import { useInputSessionsStore } from "../stores/inputSessions";
 import { usePaneChromeStore } from "../stores/paneChrome";
@@ -52,13 +52,6 @@ const title = computed(() => chrome.value?.title ?? automaticTitle.value);
 const tooltip = computed(() => instance.value?.label ?? title.value);
 const icon = computed(() => instance.value?.icon ?? provider.value?.icon ?? "bi-puzzle");
 const paneIndex = computed(() => layout.panes.findIndex((entry) => entry.id === pane.value.id));
-
-const modes: Array<{ value: LayoutMode; label: string }> = [
-  { value: "cascade", label: "自适应主次" },
-  { value: "columns", label: "横向均分" },
-  { value: "rows", label: "纵向均分" },
-  { value: "free", label: "自由分割" },
-];
 
 function runAction(action: PaneChromeAction): void {
   void action.run();
@@ -149,14 +142,6 @@ function openActiveInput(): void {
         </button>
       </span>
       <span class="workspace-divider"></span>
-      <select
-        class="workspace-select mode-select"
-        title="平铺布局"
-        :value="layout.mode"
-        @change="layout.setMode(($event.target as HTMLSelectElement).value as LayoutMode)"
-      >
-        <option v-for="mode in modes" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
-      </select>
       <button class="workspace-btn" title="向树根移动一格" :disabled="paneIndex <= 0" @click="layout.movePane(pane.id, -1)">
         <i class="bi bi-arrow-bar-left"></i>
       </button>
@@ -216,7 +201,6 @@ function openActiveInput(): void {
 .workspace-btn.danger { color: var(--color-danger); }
 .workspace-btn.labeled { font-size: calc(var(--font-size-ui) * 5 / 6); font-weight: 700; min-width: max-content; padding: 0 6px; width: auto; }
 .workspace-select { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm); color: var(--color-text); font-size: var(--font-size-ui-small); height: var(--nav-button-size); }
-.mode-select { max-width: 104px; }
 .chrome-select { max-width: 120px; min-width: 54px; }
 .chrome-select.compact { max-width: 68px; }
 .workspace-chips { display: flex; gap: 2px; max-width: 180px; overflow: hidden; }

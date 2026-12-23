@@ -24,6 +24,8 @@ interface PluginEntry {
   pid?: number;
   exit_code?: number;
   crashes?: number;
+  /** Plugin-declared one-shot cleanup for resources outliving the backend. */
+  rescue?: { label?: string; hint?: string; command?: string[] };
   /** In-repo plugin: listed as enabled, without external process controls. */
   builtin?: boolean;
 }
@@ -105,6 +107,7 @@ async function load(): Promise<void> {
 function select(id: string): void {
   draft.value = null;
   selectedID.value = id;
+  rescueResult.value = null;
   const entry = allEntries.value.find((item) => item.id === id);
   commandText.value = (entry?.command ?? []).join(" ");
 }
@@ -146,6 +149,25 @@ async function action(rpc: string, id: string): Promise<void> {
   try {
     await ctx.bus.request(`supervisor:_:${rpc}`, { id });
     if (rpc === "delete") selectedID.value = "";
+    await load();
+  } catch (cause) {
+    error.value = errorText(cause);
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** One-shot plugin-declared cleanup for resources outliving the backend
+ * (framework v1.50); the rescue command itself can take up to 90 s. */
+const rescueResult = ref<{ exitCode: number; output: string } | null>(null);
+
+async function rescue(entry: PluginEntry): Promise<void> {
+  error.value = "";
+  busy.value = true;
+  rescueResult.value = null;
+  try {
+    const reply = await ctx.bus.request("supervisor:_:rescue", { id: entry.id }, { timeout: 100_000 }) as { exit_code?: number; output?: string };
+    rescueResult.value = { exitCode: reply.exit_code ?? 0, output: (reply.output ?? "").trim() };
     await load();
   } catch (cause) {
     error.value = errorText(cause);
@@ -207,6 +229,14 @@ onMounted(() => {
             <button class="btn btn-sm btn-outline-danger ms-auto" :disabled="busy" @click="remove(selected)"><i class="bi bi-trash me-1"></i>删除</button>
           </template>
         </div>
+        <section v-if="selected.rescue && draft === null && selected.state !== 'running' && selected.state !== 'starting'" class="small border border-warning rounded p-2 mt-3">
+          <div v-if="selected.rescue.hint" class="mb-2">{{ selected.rescue.hint }}</div>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <button class="btn btn-sm btn-outline-warning" :disabled="busy" @click="rescue(selected)"><i class="bi bi-bandaid me-1"></i>{{ selected.rescue.label || "运行清理命令" }}</button>
+            <code v-if="selected.rescue.command?.length" class="text-secondary">{{ selected.rescue.command.join(" ") }}</code>
+          </div>
+          <pre v-if="rescueResult" class="small mt-2 mb-0 rescue-output" :class="rescueResult.exitCode === 0 ? 'text-success' : 'text-danger'">{{ rescueResult.output || (rescueResult.exitCode === 0 ? "完成（无输出）" : `退出码 ${rescueResult.exitCode}`) }}</pre>
+        </section>
         <section v-if="selectedSettings && draft === null" class="border-top mt-3 pt-3">
           <div class="fw-semibold small mb-2">插件设置</div>
           <PluginSettingsHost :key="selected.id" :plugin-id="selected.id" :component="selectedSettings" />
@@ -219,3 +249,7 @@ onMounted(() => {
     </template>
   </MasterDetail>
 </template>
+
+<style scoped>
+.rescue-output { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto; }
+</style>

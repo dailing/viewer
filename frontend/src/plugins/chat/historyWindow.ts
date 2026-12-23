@@ -1,6 +1,15 @@
+import {
+  clearReadingPosition,
+  readReadingPosition,
+  readingPositionKey,
+  writeReadingPosition,
+} from "../../shell/readingPositions";
+
 export interface ReadingAnchor {
   createdAt: number;
   messageId: string;
+  /** Viewport-relative offset; omitted for centered Decision-source jumps. */
+  offset?: number;
 }
 
 export interface HistoryMessage {
@@ -31,14 +40,18 @@ export function mergeMessageWindow<T extends HistoryMessage>(current: readonly T
   };
 }
 
+function parseReadingAnchor(value: unknown): ReadingAnchor | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const anchor = value as Record<string, unknown>;
+  if (typeof anchor.createdAt !== "number" || !Number.isFinite(anchor.createdAt) || anchor.createdAt <= 0) return undefined;
+  if (typeof anchor.messageId !== "string" || anchor.messageId === "") return undefined;
+  if (anchor.offset !== undefined && (typeof anchor.offset !== "number" || !Number.isFinite(anchor.offset))) return undefined;
+  return { createdAt: anchor.createdAt, messageId: anchor.messageId, offset: anchor.offset };
+}
+
 export function readingAnchor(value: unknown, taskId: string): ReadingAnchor | undefined {
   if (!taskId || value === null || typeof value !== "object") return undefined;
-  const candidate = (value as Record<string, unknown>)[taskId];
-  if (candidate === null || typeof candidate !== "object") return undefined;
-  const anchor = candidate as Record<string, unknown>;
-  return typeof anchor.createdAt === "number" && Number.isFinite(anchor.createdAt) && anchor.createdAt > 0 && typeof anchor.messageId === "string" && anchor.messageId !== ""
-    ? { createdAt: anchor.createdAt, messageId: anchor.messageId }
-    : undefined;
+  return parseReadingAnchor((value as Record<string, unknown>)[taskId]);
 }
 
 function sourceAnchorKey(viewKey: string): string {
@@ -63,4 +76,24 @@ export function takeTaskSourceAnchor(viewKey: string, taskId: string): ReadingAn
   } catch {
     return undefined;
   }
+}
+
+function readingPositionStorageKey(taskId: string): string {
+  return readingPositionKey("chat", taskId);
+}
+
+/** Ordinary reading positions are persistent suggestions, never automatic
+ * navigation. Only the explicit return button consumes them. */
+export function loadTaskReadingPosition(taskId: string): ReadingAnchor | undefined {
+  if (!taskId) return undefined;
+  return readReadingPosition(readingPositionStorageKey(taskId), parseReadingAnchor);
+}
+
+export function storeTaskReadingPosition(taskId: string, anchor: ReadingAnchor): void {
+  if (!taskId) return;
+  writeReadingPosition(readingPositionStorageKey(taskId), anchor);
+}
+
+export function clearTaskReadingPosition(taskId: string): void {
+  if (taskId) clearReadingPosition(readingPositionStorageKey(taskId));
 }

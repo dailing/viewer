@@ -1,9 +1,4 @@
 <script lang="ts">
-/* Module scope (runs once per app load, shared by every PdfPreview instance
- * — <script setup> top-level state would be PER-INSTANCE): scroll memory
- * across in-place reloads and trim-change remounts. Positions are remembered
- * per path as (anchor page, fractional offset into the page), so the restore survives page aspect corrections landing after it. */
-const pdfScrollMemory = new Map<string, { page: number; ratio: number }>();
 let pdfFilterSeq = 0;
 </script>
 
@@ -28,9 +23,16 @@ import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import type { PluginCtx } from "../../shell/ctx";
 import { useThemeStore } from "../../stores/theme";
 import { base64ToBlob, readPdfPage } from "../../services/fileData";
+import {
+  capturePdfReadingPosition,
+  restoreFileReadingPosition,
+  type FileReadingPosition,
+} from "./readingPosition";
+import { stabilizeScrollRestore } from "../../shell/readingPositions";
 import type { PdfPageResult } from "../../services/fileTypes";
 
 const props = defineProps<{ path: string; trimX: number; trimY: number; themeMap: boolean; reloadTick: number }>();
+const emit = defineEmits<{ ready: []; scroll: [] }>();
 
 const injectedCtx = inject<PluginCtx>("pluginCtx");
 if (injectedCtx === undefined) throw new Error("PdfPreview must be mounted inside PluginPaneHost");
@@ -147,41 +149,30 @@ const scrollRef = ref<HTMLElement | null>(null);
 let generation = 0;
 let observer: IntersectionObserver | null = null;
 
-function saveScroll(): void {
-  const scroller = scrollRef.value;
-  if (scroller === null) return;
-  const scrollerRect = scroller.getBoundingClientRect();
-  for (const element of scroller.querySelectorAll<HTMLElement>(".pdf-page")) {
-    const rect = element.getBoundingClientRect();
-    const contentTop = rect.top - scrollerRect.top + scroller.scrollTop;
-    if (contentTop + rect.height > scroller.scrollTop && rect.height > 0) {
-      pdfScrollMemory.set(props.path, {
-        page: Number(element.dataset.page ?? 1),
-        ratio: (scroller.scrollTop - contentTop) / rect.height,
-      });
-      return;
-    }
-  }
-  // No page elements rendered (loading/error notice after a transient bad
-  // write): keep the previous memory so the next successful reload still
-  // restores the position.
+let reloadPosition: FileReadingPosition | null = null;
+let cancelManualRestore: (() => void) | undefined;
+
+function captureReadingPosition(): FileReadingPosition | null {
+  return scrollRef.value ? capturePdfReadingPosition(scrollRef.value) : null;
 }
 
 function restoreScroll(): void {
   const scroller = scrollRef.value;
-  const saved = pdfScrollMemory.get(props.path);
-  if (scroller === null || saved === undefined) return;
-  const scrollerRect = scroller.getBoundingClientRect();
-  for (const element of scroller.querySelectorAll<HTMLElement>(".pdf-page")) {
-    if (Number(element.dataset.page ?? 0) === saved.page) {
-      const rect = element.getBoundingClientRect();
-      scroller.scrollTop = rect.top - scrollerRect.top + scroller.scrollTop + saved.ratio * rect.height;
-      return;
-    }
-  }
-  // The anchor page lies beyond the (shorter) new document: park at the end.
-  scroller.scrollTop = scroller.scrollHeight;
+  if (scroller && reloadPosition) restoreFileReadingPosition(scroller, null, reloadPosition);
 }
+
+function restoreReadingPosition(position: FileReadingPosition): boolean {
+  const scroller = scrollRef.value;
+  if (!scroller || position.kind !== "pdf") return false;
+  cancelManualRestore?.();
+  let restored = false;
+  cancelManualRestore = stabilizeScrollRestore(scroller, () => {
+    restored = restoreFileReadingPosition(scroller, null, position);
+  });
+  return restored;
+}
+
+defineExpose({ captureReadingPosition, restoreReadingPosition });
 
 function cacheKey(page: number, scale: number): string {
   return `${props.path}@${mtime.value === 0 ? "open" : mtime.value}:${page}:${scale}:${props.trimX}x${props.trimY}`;
@@ -307,7 +298,8 @@ function observePages(): void {
 watch([pages, loading], () => void nextTick(observePages));
 
 async function load(gen: number): Promise<void> {
-  saveScroll();
+  cancelManualRestore?.();
+  reloadPosition = captureReadingPosition();
   clearPageCache();
   inflight.clear(); // old RPCs may finish, but their generation cannot commit
   loading.value = true;
@@ -332,7 +324,9 @@ async function load(gen: number): Promise<void> {
       // Page divs mount with their aspect placeholders in the same flush, so
       // the anchor restore lands on correct offsets immediately.
       void nextTick(() => {
-        if (gen === generation) restoreScroll();
+        if (gen !== generation) return;
+        restoreScroll();
+        if (loadError.value === "") emit("ready");
       });
     }
   }
@@ -348,7 +342,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  saveScroll();
+  cancelManualRestore?.();
   generation++;
   observer?.disconnect();
   clearPageCache();
@@ -361,7 +355,7 @@ function ratioFor(state: PageState): string {
 </script>
 
 <template>
-  <div ref="scrollRef" class="pdf-preview">
+  <div ref="scrollRef" class="pdf-preview" @scroll.passive="emit('scroll')">
     <svg class="pdf-theme-defs" aria-hidden="true">
       <filter :id="filterId" color-interpolation-filters="sRGB">
         <feColorMatrix type="matrix" :values="themeMatrix ?? ''" />

@@ -1,0 +1,34 @@
+{
+  "id": "viewer.phone",
+  "version": "0.2.0",
+  "name": "Phone",
+  "icon": "bi-phone",
+  "description": "Managed Android devices and local virtual machines with live WebRTC video, remote human control and leased Agent automation.",
+  "slots": {
+    "state": {},
+    "watch": {},
+    "unwatch": {},
+    "control": {},
+    "input": {},
+    "action": {},
+    "release": {},
+    "apps": {},
+    "screenshot": {},
+    "mcp_status": {},
+    "mcp_configure": {},
+    "resources": {},
+    "device_manage": {},
+    "avd_create": {},
+    "avd_start": {},
+    "avd_stop": {},
+    "avd_delete": {}
+  },
+  "emits": {
+    "state": {}
+  },
+  "rescue": {
+    "label": "关闭所有虚拟机",
+    "hint": "Phone 后端未在运行。若之前启动过 Android 虚拟机，它们可能仍在后台运行并持续占用 CPU——停止插件进程不会关闭虚拟机，可在此一键全部停止。",
+    "command": ["backend/run", "--rescue-stop-avds"]
+  }
+}

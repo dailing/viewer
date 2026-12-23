@@ -19,6 +19,13 @@ import type { PluginCtx } from "../../shell/ctx";
 import { renderCodeBlock, renderMarkdown, renderMermaidIn } from "../../utils/markdownRender";
 import { fetchFileText } from "../../services/fileData";
 import type { PreviewMode } from "./instanceStore";
+import {
+  captureDomReadingPosition,
+  captureLineReadingPosition,
+  restoreFileReadingPosition,
+  type FileReadingPosition,
+} from "./readingPosition";
+import { stabilizeScrollRestore } from "../../shell/readingPositions";
 import { parseNotebook } from "./notebookModel";
 import type { NotebookOutput } from "./notebookModel";
 
@@ -28,6 +35,7 @@ const props = defineProps<{
   /** Manual refresh + server change events share one tick; a bump refetches. */
   reloadTick: number;
 }>();
+const emit = defineEmits<{ ready: []; scroll: [] }>();
 
 const injectedCtx = inject<PluginCtx>("pluginCtx");
 if (injectedCtx === undefined) throw new Error("NotebookPreview must be mounted inside PluginPaneHost");
@@ -55,9 +63,33 @@ let loadedPath: string | null = null;
 /** Stale-fetch guard: bumped per load, awaited steps bail when it moved on. */
 let fetchToken = 0;
 let abortFetch: AbortController | null = null;
+let cancelManualRestore: (() => void) | undefined;
+
+function captureReadingPosition(): FileReadingPosition | null {
+  const wrap = wrapRef.value;
+  if (!wrap) return null;
+  if (props.mode === "source") {
+    return captureLineReadingPosition(wrap, wrap.querySelector<HTMLElement>(".notebook-source") ?? wrap);
+  }
+  return captureDomReadingPosition(wrap, rootRef.value);
+}
+
+function restoreReadingPosition(position: FileReadingPosition): boolean {
+  const wrap = wrapRef.value;
+  if (!wrap || (props.mode === "source" ? position.kind !== "line" : position.kind !== "dom")) return false;
+  const textElement = wrap.querySelector<HTMLElement>(".notebook-source") ?? wrap;
+  cancelManualRestore?.();
+  cancelManualRestore = stabilizeScrollRestore(wrap, () => {
+    restoreFileReadingPosition(wrap, rootRef.value, position, textElement);
+  });
+  return true;
+}
+
+defineExpose({ captureReadingPosition, restoreReadingPosition });
 
 async function load(): Promise<void> {
   const token = ++fetchToken;
+  cancelManualRestore?.();
   abortFetch?.abort();
   const controller = new AbortController();
   abortFetch = controller;
@@ -92,6 +124,7 @@ async function load(): Promise<void> {
       wrapRef.value.scrollTop = Math.min(scrollTop, wrapRef.value.scrollHeight);
     }
     if (props.mode === "render") void renderMermaidIn(rootRef.value, "files-notebook");
+    emit("ready");
   } catch (cause) {
     if (token !== fetchToken) return;
     // keepMounted reload failure: keep the old render on screen; the next
@@ -117,18 +150,20 @@ watch(
     await nextTick(); // source <pre> must leave the DOM before querying cells
     if (mode === props.mode && status.value === "ready") {
       void renderMermaidIn(rootRef.value, "files-notebook");
+      emit("ready");
     }
   },
 );
 
 onBeforeUnmount(() => {
   fetchToken++;
+  cancelManualRestore?.();
   abortFetch?.abort();
 });
 </script>
 
 <template>
-  <div ref="wrapRef" class="notebook-wrap">
+  <div ref="wrapRef" class="notebook-wrap" @scroll.passive="emit('scroll')">
     <pre v-if="mode === 'source' && rawText !== ''" class="notebook-source">{{ rawText }}</pre>
     <div v-else-if="status === 'loading'" class="preview-notice">
       <i class="bi bi-arrow-repeat"></i>

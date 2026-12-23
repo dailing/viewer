@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 
+	"viewer/internal/plugins/agentclaude"
 	"viewer/internal/plugins/agentcodex"
 	"viewer/internal/plugins/agenthermes"
 	"viewer/internal/plugins/agentopencode"
@@ -33,6 +34,7 @@ var Registry = []Entry{
 	{ID: agenthermes.Manifest.ID, Factory: newAgentHermes},
 	{ID: agentcodex.Manifest.ID, Factory: newAgentCodex},
 	{ID: agentopencode.Manifest.ID, Factory: newAgentOpenCode},
+	{ID: agentclaude.Manifest.ID, Factory: newAgentClaude},
 	{ID: agentpi.Manifest.ID, Factory: newAgentPi},
 	{ID: instancestore.Manifest.ID, Factory: newInstanceStore},
 	{ID: fileservice.Manifest.ID, Factory: newFileService},
@@ -65,6 +67,14 @@ func newVoice(config RuntimeConfig) (Plugin, error) {
 
 func newAgentOpenCode(config RuntimeConfig) (Plugin, error) {
 	plugin := agentopencode.New()
+	return lifecycleAdapter{
+		start: func(ctx context.Context) error { return plugin.Start(ctx, config.KernelWS, false) },
+		wait:  waitContext, close: func(context.Context) error { return plugin.Close() },
+	}, nil
+}
+
+func newAgentClaude(config RuntimeConfig) (Plugin, error) {
+	plugin := agentclaude.New()
 	return lifecycleAdapter{
 		start: func(ctx context.Context) error { return plugin.Start(ctx, config.KernelWS, false) },
 		wait:  waitContext, close: func(context.Context) error { return plugin.Close() },

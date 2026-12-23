@@ -29,12 +29,22 @@ import { inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import type { PluginCtx } from "../../shell/ctx";
 import { base64ToBlob, BlobUrlOwner, fileTicketUrl, readFile, readPdfPage } from "../../services/fileData";
 import { depNames, normalizeFrontmatter, normalizeJoin } from "./texModel";
+import {
+  captureDomAnchor,
+  captureDomReadingPosition,
+  restoreDomAnchor,
+  restoreFileReadingPosition,
+  type DomReadingAnchor,
+  type FileReadingPosition,
+} from "./readingPosition";
+import { stabilizeScrollRestore } from "../../shell/readingPositions";
 import { dirname } from "../../services/fileTypes";
 
 const props = defineProps<{
   path: string;
   source: string;
 }>();
+const emit = defineEmits<{ ready: []; scroll: [] }>();
 
 const injectedCtx = inject<PluginCtx>("pluginCtx");
 if (injectedCtx === undefined) throw new Error("TexPreview must be mounted inside PluginPaneHost");
@@ -80,48 +90,17 @@ const ticketCache = new Map<string, { url: string; expiresAt: number }>();
  * the user scrolls manually the anchor is locked off for that render cycle.
  * Path switches render fresh from the top (no anchor).
  */
-interface ScrollAnchor {
-  path: number[];
-  /** Text key of the anchored element: robust to sibling insertions above. */
-  tag: string;
-  text: string;
-  offset: number;
-  ratio: number;
-}
+type ScrollAnchor = DomReadingAnchor;
 
 let lastRenderedPath = "";
 let anchorLock = false;
 let ignoreScrollUntil = 0;
+let cancelManualRestore: (() => void) | undefined;
 
 function captureAnchor(): ScrollAnchor | null {
   const wrap = wrapRef.value;
   const root = rootRef.value;
-  if (wrap === null || root === null || wrap.scrollTop === 0) return null;
-  const top = wrap.getBoundingClientRect().top;
-  const path: number[] = [];
-  let current: Element = root;
-  for (let depth = 0; depth < 8; depth++) {
-    let next: Element | null = null;
-    let index = 0;
-    for (const child of Array.from(current.children)) {
-      if (child.getBoundingClientRect().bottom > top + 2) {
-        next = child;
-        break;
-      }
-      index++;
-    }
-    if (next === null) break;
-    path.push(index);
-    current = next;
-  }
-  if (path.length === 0) return null;
-  return {
-    path,
-    tag: current.tagName.toLowerCase(),
-    text: (current.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 80),
-    offset: current.getBoundingClientRect().top - top,
-    ratio: wrap.scrollTop / Math.max(1, wrap.scrollHeight),
-  };
+  return wrap && root ? captureDomAnchor(wrap, root) : null;
 }
 
 function setScroll(value: number): void {
@@ -134,36 +113,32 @@ function setScroll(value: number): void {
 function restoreAnchor(anchor: ScrollAnchor): void {
   const wrap = wrapRef.value;
   const root = rootRef.value;
-  if (wrap === null || root === null) return;
-  // Text key first: child indices shift when content is inserted above.
-  if (anchor.text !== "") {
-    for (const el of Array.from(root.querySelectorAll(anchor.tag))) {
-      const text = (el.textContent ?? "").replace(/\s+/g, " ").trim();
-      if (text.startsWith(anchor.text)) {
-        const delta =
-          el.getBoundingClientRect().top - wrap.getBoundingClientRect().top - anchor.offset;
-        setScroll(wrap.scrollTop + delta);
-        return;
-      }
-    }
-  }
-  let current: Element = root;
-  for (const index of anchor.path) {
-    const next = current.children.item(index);
-    if (next === null) {
-      setScroll(anchor.ratio * wrap.scrollHeight);
-      return;
-    }
-    current = next;
-  }
-  const delta = current.getBoundingClientRect().top - wrap.getBoundingClientRect().top - anchor.offset;
-  setScroll(wrap.scrollTop + delta);
+  if (wrap && root) restoreDomAnchor(wrap, root, anchor, setScroll);
 }
 
 function onUserScroll(): void {
+  emit("scroll");
   if (performance.now() < ignoreScrollUntil) return;
   anchorLock = true;
 }
+
+function captureReadingPosition(): FileReadingPosition | null {
+  return wrapRef.value ? captureDomReadingPosition(wrapRef.value, rootRef.value) : null;
+}
+
+function restoreReadingPosition(position: FileReadingPosition): boolean {
+  const wrap = wrapRef.value;
+  const root = rootRef.value;
+  if (!wrap || !root || position.kind !== "dom") return false;
+  cancelManualRestore?.();
+  cancelManualRestore = stabilizeScrollRestore(wrap, () => {
+    ignoreScrollUntil = performance.now() + 150;
+    restoreFileReadingPosition(wrap, root, position);
+  });
+  return true;
+}
+
+defineExpose({ captureReadingPosition, restoreReadingPosition });
 
 /** Re-apply the anchor as late-loading images change content height. */
 function armImageLoadReanchor(token: number, anchor: ScrollAnchor): void {
@@ -365,6 +340,7 @@ function onCiteLeave(event: MouseEvent): void {
 
 async function renderNow(): Promise<void> {
   const token = ++renderToken;
+  cancelManualRestore?.();
   anchorLock = false;
   const anchor = props.path === lastRenderedPath ? captureAnchor() : null;
   try {
@@ -395,6 +371,7 @@ async function renderNow(): Promise<void> {
         });
       }
     }
+    emit("ready");
   } catch (cause) {
     if (token !== renderToken) return;
     console.warn("[tex] render failed", cause);
@@ -416,6 +393,7 @@ watch(
 
 onBeforeUnmount(() => {
   renderToken++;
+  cancelManualRestore?.();
   if (debounceTimer !== null) {
     window.clearTimeout(debounceTimer);
     debounceTimer = null;

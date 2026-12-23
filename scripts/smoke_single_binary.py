@@ -29,6 +29,7 @@ CORE_IDS = {
     "viewer.agent-hermes",
     "viewer.agent-codex",
     "viewer.agent-opencode",
+    "viewer.agent-claude",
     "instance-store",
     "file-service",
     "chat",

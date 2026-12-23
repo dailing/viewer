@@ -16,7 +16,7 @@ import (
 )
 
 func defaultAgents() map[string]string {
-	return map[string]string{"hermes": "viewer.agent-hermes", "codex-app-server": "viewer.agent-codex", "opencode": "viewer.agent-opencode", "pi": "viewer.agent-pi"}
+	return map[string]string{"hermes": "viewer.agent-hermes", "codex-app-server": "viewer.agent-codex", "opencode": "viewer.agent-opencode", "claude": "viewer.agent-claude", "pi": "viewer.agent-pi"}
 }
 
 func pluginFromChannel(channel string) string {

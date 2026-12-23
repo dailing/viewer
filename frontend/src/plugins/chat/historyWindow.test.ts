@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mergeMessageWindow, storeTaskSourceAnchor, takeTaskSourceAnchor } from "./historyWindow";
+import {
+  clearTaskReadingPosition,
+  loadTaskReadingPosition,
+  mergeMessageWindow,
+  storeTaskReadingPosition,
+  storeTaskSourceAnchor,
+  takeTaskSourceAnchor,
+} from "./historyWindow";
 
 function storageMock(): Storage {
   const values = new Map<string, string>();
@@ -57,6 +64,24 @@ describe("Task history window", () => {
     expect(takeTaskSourceAnchor("view-b", "task-a")).toBeUndefined();
     expect(takeTaskSourceAnchor("view-a", "task-a")).toEqual(anchor);
     expect(takeTaskSourceAnchor("view-a", "task-a")).toBeUndefined();
+  });
+
+  it("persists manual return positions per Task with the viewport offset", () => {
+    const anchor = { createdAt: 10, messageId: "m10", offset: -24 };
+    storeTaskReadingPosition("task-a", anchor);
+    storeTaskReadingPosition("task-b", { createdAt: 20, messageId: "m20", offset: 12 });
+    expect(loadTaskReadingPosition("task-a")).toEqual(anchor);
+    expect(loadTaskReadingPosition("task-b")?.messageId).toBe("m20");
+    clearTaskReadingPosition("task-a");
+    expect(loadTaskReadingPosition("task-a")).toBeUndefined();
+    expect(loadTaskReadingPosition("task-b")?.messageId).toBe("m20");
+  });
+
+  it("rejects malformed persisted positions without affecting source handoffs", () => {
+    localStorage.setItem("viewer.readingPosition.v1:chat:task-a", JSON.stringify({ createdAt: 10, messageId: "m10", offset: "bad" }));
+    expect(loadTaskReadingPosition("task-a")).toBeUndefined();
+    storeTaskSourceAnchor("view-a", "task-a", { createdAt: 10, messageId: "m10" });
+    expect(takeTaskSourceAnchor("view-a", "task-a")).toEqual({ createdAt: 10, messageId: "m10", offset: undefined });
   });
 
   it("drops malformed or stale source handoffs instead of restoring old history", () => {

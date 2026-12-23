@@ -5,7 +5,7 @@
  * immediately — except theme DEFINITIONS, which persist server-side via
  * instance-store (cross-browser/machine; the active theme id stays
  * browser-local); the backend section drives the gateway admin API.
- * Sections: 通用 (open mode + Dock hover delay), 外观与字号 (theme
+ * Sections: 通用 (layout/open modes + Dock hover delay), 外观与字号 (theme
  * selection/management, optional custom colors, live preview, browser-local
  * base/detail sizes), 聊天与通知 (virtual space + completion notifications),
  * 插件设置 (entry to 插件管理), 系统维护 (restart / build-restart / scheduled
@@ -17,6 +17,7 @@ import type { PluginCtx } from "../../shell/ctx";
 import { useChatSettingsStore } from "../../stores/chatSettings";
 import { useDockSettingsStore } from "../../stores/dockSettings";
 import { useLayoutStore } from "../../stores/layout";
+import type { LayoutMode } from "../../stores/layout";
 import { useThemeStore } from "../../stores/theme";
 import type { BaseVars } from "../../stores/theme";
 import { useTypographyStore } from "../../stores/typography";
@@ -42,6 +43,12 @@ function openPluginManager(): void {
 }
 
 const layout = useLayoutStore();
+const LAYOUT_MODES: Array<{ value: LayoutMode; label: string }> = [
+  { value: "cascade", label: "自适应主次" },
+  { value: "columns", label: "横向均分" },
+  { value: "rows", label: "纵向均分" },
+  { value: "free", label: "自由分割" },
+];
 const chatSettings = useChatSettingsStore();
 
 /** Turn-completion system notifications: enabling requests the browser
@@ -445,7 +452,7 @@ function toggleScheduledRestart(): void {
         <section v-if="activeSection === 'general'" class="settings-category" aria-labelledby="settings-general">
           <header class="settings-category-header">
             <h2 id="settings-general">通用</h2>
-            <p>面板打开方式与 Dock 行为，按浏览器本地保存。</p>
+            <p>面板布局、打开方式与 Dock 行为，按浏览器本地保存。</p>
           </header>
           <div class="settings-group">
             <div class="settings-field">
@@ -470,6 +477,19 @@ function toggleScheduledRestart(): void {
                 ><i class="bi bi-front"></i> 原位替换</button>
               </span>
             </div>
+            <label class="settings-field">
+              <span class="setting-copy">
+                <span class="setting-title">平铺布局</span>
+                <span class="setting-description">选择面板排列方式；自由分割可在标题栏手动分屏。</span>
+              </span>
+              <select
+                class="settings-select"
+                :value="layout.mode"
+                @change="layout.setMode(($event.target as HTMLSelectElement).value as LayoutMode)"
+              >
+                <option v-for="mode in LAYOUT_MODES" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
+              </select>
+            </label>
             <label class="settings-field">
               <span class="setting-copy">
                 <span class="setting-title">Dock 悬停展开延迟</span>
@@ -894,6 +914,15 @@ function toggleScheduledRestart(): void {
   align-items: center;
   display: inline-flex;
   gap: 8px;
+}
+
+.settings-select {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  font-size: var(--font-size-ui);
+  padding: 4px 8px;
 }
 
 .settings-choice-btn,

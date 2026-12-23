@@ -15,7 +15,7 @@ htmlcov/
 # Frontend dependencies and build output
 frontend/node_modules/
 frontend/node_modules
-frontend/dist/
+frontend/dist
 
 # Local viewer/user state
 .viewer.env
@@ -34,11 +34,11 @@ logs/
 *.swo
 .DS_Store
 node_modules/
-dist/
+dist
 
 # Hermes milestone scratch notes (not committed)
 .hermes-task-*.md
 
 # Go build artifacts
 bin/
-dist/
+dist

@@ -61,7 +61,14 @@ func (p *Plugin) listRPC(frame busclient.Frame) {
 	p.mu.Unlock()
 	plugins := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		plugins = append(plugins, p.entryPayload(item))
+		payload := p.entryPayload(item)
+		p.mu.Lock()
+		path := item.path
+		p.mu.Unlock()
+		if spec := readRescueSpec(path); spec != nil {
+			payload["rescue"] = spec.payload()
+		}
+		plugins = append(plugins, payload)
 	}
 	sort.Slice(plugins, func(i, j int) bool { return plugins[i]["id"].(string) < plugins[j]["id"].(string) })
 	p.respond(frame, map[string]any{"plugins": plugins})

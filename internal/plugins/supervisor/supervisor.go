@@ -28,7 +28,7 @@ const (
 
 var Manifest = busclient.Manifest{
 	ID: "supervisor", Version: "0.2.0",
-	Slots: map[string]any{"restart": map[string]any{}, "states": map[string]any{}, "list": map[string]any{}, "upsert": map[string]any{}, "delete": map[string]any{}, "start": map[string]any{}, "stop": map[string]any{}},
+	Slots: map[string]any{"restart": map[string]any{}, "states": map[string]any{}, "list": map[string]any{}, "upsert": map[string]any{}, "delete": map[string]any{}, "start": map[string]any{}, "stop": map[string]any{}, "rescue": map[string]any{}},
 	Emits: map[string]any{"states": map[string]any{}, "lifecycle": map[string]any{}},
 }
 
@@ -199,7 +199,7 @@ func (p *Plugin) StartWithManaged(ctx context.Context, managed bool) error {
 	for pattern, handler := range map[string]func(busclient.Frame){
 		"supervisor:_:list": p.listRPC, "supervisor:_:upsert": p.upsertRPC,
 		"supervisor:_:delete": p.deleteRPC, "supervisor:_:start": p.startRPC,
-		"supervisor:_:stop": p.stopRPC,
+		"supervisor:_:stop": p.stopRPC, "supervisor:_:rescue": p.rescueRPC,
 	} {
 		if _, err := p.client.Subscribe(pattern, handler); err != nil {
 			return err

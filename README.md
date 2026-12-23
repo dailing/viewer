@@ -73,7 +73,7 @@ The dispatcher receives descriptions but not prompts. A role Agent receives its 
 
 Normal message delivery is asynchronous and serialized per Task: the chat plugin persists the user query and dispatch; agent service plugins create or resume Task/Role-scoped ACP/App Server/native RPC sessions for the selected targets; events stream back over the bus with an echoed `turn_id`; the Chat pane incrementally reloads the changed run. A human may explicitly reopen an ended Task by sending from its composer; programmatic dispatches and other writes keep the ended boundary.
 
-Codex uses its native App Server protocol; Hermes and OpenCode use ACP; Pi uses its native JSONL RPC (`pi --mode rpc`). Hermes runs through the user-selected Hermes Profile, preserving Hermes-owned configuration, memory, history, channels, and credentials. Pi RoleSessions persist Pi's `sessionFile` path and resume it with `switch_session`; model catalogs come from `get_available_models` and concrete candidates use `set_model`/`set_thinking_level`.
+Codex uses its native App Server protocol; Hermes and OpenCode use ACP; Claude Code uses ACP through the `@agentclientprotocol/claude-agent-acp` adapter (Claude Agent SDK); Pi uses its native JSONL RPC (`pi --mode rpc`). Hermes runs through the user-selected Hermes Profile, preserving Hermes-owned configuration, memory, history, channels, and credentials. Pi RoleSessions persist Pi's `sessionFile` path and resume it with `switch_session`; model catalogs come from `get_available_models` and concrete candidates use `set_model`/`set_thinking_level`.
 
 ## Requirements
 
@@ -82,6 +82,7 @@ Codex uses its native App Server protocol; Hermes and OpenCode use ACP; Pi uses 
 - `codex` on `PATH` with App Server support for Codex roles
 - `hermes` on `PATH` with the ACP optional dependency for Hermes roles
 - `opencode` on `PATH` for OpenCode roles
+- `claude-agent-acp` on `PATH` for Claude Code roles (Node.js 22+; `@agentclientprotocol/claude-agent-acp`; endpoint/key/model come from `~/.claude/settings.json`, optional `CLAUDE_CODE_EXECUTABLE` selects the local `claude` binary)
 - `pi` on `PATH` for Pi roles (Node.js 22.19+; `@earendil-works/pi-coding-agent`)
 - An OpenAI-compatible chat-completions endpoint for automatic routing
 

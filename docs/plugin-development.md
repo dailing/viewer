@@ -21,7 +21,7 @@ Viewer 是微内核插件系统：内核只做 WebSocket 消息路由（channel 
 
 ```
 my-plugin/
-├── plugin.json          # 元信息（见下；系统不强制读取，是给人和工具看的标准形式）
+├── plugin.json          # 元信息（见下；仅 rescue 块会被 supervisor 读取执行，其余是给人和工具看的标准形式）
 ├── backend/
 │   └── run              # 可执行入口（固定 ABI，见 §2.1）；语言不限
 └── frontend/            # Vue 3 SFC + TS 源码
@@ -45,6 +45,18 @@ my-plugin/
 - `id`：`^[a-z0-9][a-z0-9_.-]*$`，全系统唯一，channel 第一段。
 - `name` / `icon`（bootstrap-icons class）/ `description`：展示元数据。插件管理器列表、shell placeholder 都用它。**真正的权威 manifest 是后端 hello 里内联的那份**（SDK 构造参数），请让两者保持一致。
 - `slots` / `emits`：标注性声明（别人能调你哪些 RPC、你会发哪些 channel），不做运行时校验。
+- `rescue`（可选，framework v1.50）：一次性清理命令声明，用于回收比后端进程长寿的资源（虚拟机、守护进程等）：
+
+```json
+"rescue": {
+  "label": "关闭所有虚拟机",
+  "hint": "后端未运行时展示给用户的警示语（≤300 字符）",
+  "command": ["backend/run", "--my-cleanup"]
+}
+```
+
+  - supervisor 在 `supervisor:_:list` 载荷中原样附带校验后的块；插件管理面板在**插件未运行**时显示 hint 与一键按钮（`label`，≤80 字符），点击调用 `supervisor:_:rescue {id}`。
+  - 执行语义：cwd 为插件目录，相对 argv[0] 相对插件目录解析；**不追加** `--kernel-ws`（命令必须自包含，因为它通常在后端离线时运行）；90 秒超时，stdout+stderr 截断 32 KiB 回传展示；进程组超时强杀。与同一插件的 start/stop/delete 串行化；插件运行中时拒绝（`plugin_running`）。
 
 ## 2. 后端契约
 
